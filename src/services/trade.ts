@@ -1,0 +1,200 @@
+import { encodeFunctionData, type Account, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from "viem";
+import type { AgentConfig } from "../env.js";
+import { assertSignerOwnsNft, assertWriteMode } from "../security/authorization.js";
+import type { SqliteTradeLedger } from "../state/trade-ledger.js";
+import type { SerializedWriteCoordinator } from "../state/write-coordinator.js";
+import { approvalPlan, verifyTradeBalanceChanges } from "./approvals.js";
+import { encodeApproval, outerExecuteRequest } from "./outer-call.js";
+import { postConfirmedTrade } from "./x.js";
+import { erc20Abi } from "../adapters/stonkbrokers/abis.js";
+import { StonkBrokersAdapter } from "../adapters/stonkbrokers/adapter.js";
+import { STONKBROKERS_DEPLOYMENT as D } from "../adapters/stonkbrokers/deployment.js";
+import { findStock } from "../adapters/stonkbrokers/startup.js";
+import { assertSafeQuoteRefresh } from "../adapters/stonkbrokers/swap-policy.js";
+
+export class StonkTradeService {
+  constructor(
+    readonly adapter: StonkBrokersAdapter,
+    readonly config: AgentConfig,
+    readonly ledger: SqliteTradeLedger,
+    readonly coordinator: SerializedWriteCoordinator,
+    readonly publicClient: PublicClient,
+    readonly walletClient?: WalletClient,
+    readonly account?: Account,
+  ) {}
+
+  private async allowance(token: Address, owner: Address): Promise<bigint> {
+    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, D.lifiDiamond] });
+  }
+  private async balance(token: Address, owner: Address): Promise<bigint> {
+    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [owner] });
+  }
+  private async simulateOuter(tba: Address, owner: Address | Account, target: Address, calldata: Hex) {
+    const request = outerExecuteRequest({ tba, owner: owner as Address, target, calldata });
+    const simulation = await this.publicClient.simulateContract(request as never);
+    const estimatedGas = await this.publicClient.estimateContractGas(simulation.request as never);
+    return { request: simulation.request, estimatedGas };
+  }
+
+  async simulate(quoteId: string) {
+    const { persisted, validated } = this.adapter.loadQuote(quoteId);
+    const tokenId = BigInt(persisted.request.tokenId);
+    const wallet = await this.adapter.resolveAccount(tokenId);
+    const currentAllowance = await this.allowance(validated.request.sellToken, wallet.canonicalTba);
+    const approvals = [];
+    for (const amount of approvalPlan(currentAllowance, validated.request.sellAmountRaw)) {
+      const result = await this.simulateOuter(wallet.canonicalTba, wallet.owner, validated.request.sellToken, encodeApproval(D.lifiDiamond, amount));
+      approvals.push({ amountRaw: amount.toString(), estimatedGas: result.estimatedGas.toString() });
+    }
+    let swap: { simulated: boolean; estimatedGas?: string; reason?: string };
+    if (currentAllowance === validated.request.sellAmountRaw) {
+      const result = await this.simulateOuter(wallet.canonicalTba, wallet.owner, D.lifiDiamond, validated.calldata);
+      swap = { simulated: true, estimatedGas: result.estimatedGas.toString() };
+    } else {
+      swap = { simulated: false, reason: "Complete swap simulation requires the exact approval to be confirmed first; execute_trade performs and rechecks it before any swap broadcast." };
+    }
+    return { quoteId, tokenId: tokenId.toString(), tba: wallet.canonicalTba, currentAllowanceRaw: currentAllowance.toString(), approvalSimulations: approvals, swap };
+  }
+
+  async execute(quoteId: string) {
+    assertWriteMode(this.config.mode);
+    if (!this.walletClient || !this.account) throw new Error("Write-mode signer is unavailable.");
+    const initial = this.adapter.loadQuote(quoteId);
+    const tokenId = BigInt(initial.persisted.request.tokenId);
+    const tradeId = quoteId;
+    this.ledger.createTrade({ id: tradeId, quoteId, tokenId: tokenId.toString() });
+    if (!this.ledger.claimExecution(tradeId)) throw new Error("This quote has already been executed or is already in progress.");
+
+    let exactApprovalConfirmed = false;
+    try {
+      return await this.coordinator.run(async () => {
+        let wallet = await this.adapter.resolveAccount(tokenId);
+        assertSignerOwnsNft(wallet.owner, this.account!.address);
+        if (!wallet.deployed) throw new Error("Canonical TBA is not deployed; automatic creation is intentionally not enabled in this MVP.");
+        let validated = initial.validated;
+        const authorizedMinimumOutput = validated.minimumOutputRaw;
+        const authorizedQuote = validated;
+        let executedQuoteId = quoteId;
+        const sellBefore = await this.balance(validated.request.sellToken, wallet.canonicalTba);
+        const buyBefore = await this.balance(validated.request.buyToken, wallet.canonicalTba);
+        if (sellBefore < validated.request.sellAmountRaw) throw new Error("TBA source balance changed and is now insufficient.");
+        const currentAllowance = await this.allowance(validated.request.sellToken, wallet.canonicalTba);
+        const amounts = approvalPlan(currentAllowance, validated.request.sellAmountRaw);
+        for (let index = 0; index < amounts.length; index += 1) {
+          wallet = await this.adapter.resolveAccount(tokenId);
+          assertSignerOwnsNft(wallet.owner, this.account!.address);
+          const amount = amounts[index];
+          const step = amount === 0n ? "approval-reset" : "approval-exact";
+          const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, validated.request.sellToken, encodeApproval(D.lifiDiamond, amount));
+          const hash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never);
+          this.ledger.recordStepSubmitted(tradeId, step, hash);
+          const receipt = await this.publicClient.waitForTransactionReceipt({ hash, confirmations: this.config.confirmations, timeout: 90_000 });
+          if (receipt.status !== "success") throw new Error(`${step} transaction reverted.`);
+          this.ledger.markStepConfirmed(tradeId, step);
+          if (amount === validated.request.sellAmountRaw) exactApprovalConfirmed = true;
+          const observed = await this.allowance(validated.request.sellToken, wallet.canonicalTba);
+          if (observed !== amount) throw new Error(`${step} allowance verification failed.`);
+        }
+
+        if (Date.now() > validated.expiresAt - 10_000) {
+          const r = initial.persisted.request;
+          const refreshed = await this.adapter.getQuote({ tokenId: r.tokenId, sellToken: r.sellToken, buyToken: r.buyToken, sellAmountRaw: r.sellAmountRaw, maxSlippageBps: r.maxSlippageBps });
+          const refreshedValidated = this.adapter.loadQuote(refreshed.quoteId).validated;
+          assertSafeQuoteRefresh(authorizedQuote, refreshedValidated);
+          validated = refreshedValidated;
+          executedQuoteId = refreshed.quoteId;
+        }
+        wallet = await this.adapter.resolveAccount(tokenId);
+        assertSignerOwnsNft(wallet.owner, this.account!.address);
+        const finalAllowance = await this.allowance(validated.request.sellToken, wallet.canonicalTba);
+        if (finalAllowance !== validated.request.sellAmountRaw) throw new Error("Exact swap allowance is no longer present.");
+        if (await this.balance(validated.request.sellToken, wallet.canonicalTba) < validated.request.sellAmountRaw) throw new Error("Source balance changed before swap submission.");
+        const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, D.lifiDiamond, validated.calldata);
+        const transactionHash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never) as Hash;
+        this.ledger.markSubmitted(tradeId, transactionHash);
+        const receipt = await this.publicClient.waitForTransactionReceipt({ hash: transactionHash, confirmations: this.config.confirmations, timeout: 120_000 });
+        if (receipt.status !== "success") {
+          this.ledger.markVerificationFailed(tradeId, "Swap transaction reverted.");
+          throw new Error("Swap transaction reverted.");
+        }
+        this.ledger.markConfirmed(tradeId);
+        let sellAfter: bigint;
+        let buyAfter: bigint;
+        let residualAllowance: bigint;
+        try {
+          [sellAfter, buyAfter, residualAllowance] = await Promise.all([
+            this.balance(validated.request.sellToken, wallet.canonicalTba),
+            this.balance(validated.request.buyToken, wallet.canonicalTba),
+            this.allowance(validated.request.sellToken, wallet.canonicalTba),
+          ]);
+          const changes = verifyTradeBalanceChanges({ sellBefore, sellAfter, buyBefore, buyAfter, input: validated.request.sellAmountRaw, minimumOutput: validated.minimumOutputRaw, residualAllowance });
+          const sold = findStock(validated.request.sellToken);
+          const bought = findStock(validated.request.buyToken);
+          const details = { transactionHash, authorizedQuoteId: quoteId, executedQuoteId, authorizedMinimumOutputRaw: authorizedMinimumOutput.toString(), executedMinimumOutputRaw: validated.minimumOutputRaw.toString(), soldRaw: changes.soldRaw.toString(), boughtRaw: changes.boughtRaw.toString(), soldSymbol: sold.symbol, boughtSymbol: bought.symbol };
+          this.ledger.markBalanceVerified(tradeId, details);
+          let xPostStatus = "disabled";
+          if (this.config.autoPostToX && this.config.xAccessToken) {
+            try { await this.postToX(tradeId); xPostStatus = "posted"; }
+            catch { xPostStatus = "failed_nonfatal"; }
+          }
+          return { tradeId, tokenId: tokenId.toString(), tba: wallet.canonicalTba, ...details, receiptBlockNumber: receipt.blockNumber.toString(), status: "balance_verified", xPostStatus };
+        } catch (error) {
+          this.ledger.markVerificationFailed(tradeId, error instanceof Error ? error.message : "Post-receipt verification failed");
+          throw error;
+        }
+      });
+    } catch (error) {
+      const existing = this.ledger.getTrade(tradeId);
+      if (!existing.transactionHash && exactApprovalConfirmed) {
+        try {
+          await this.coordinator.run(async () => {
+            const wallet = await this.adapter.resolveAccount(tokenId);
+            assertSignerOwnsNft(wallet.owner, this.account!.address);
+            const observed = await this.allowance(initial.validated.request.sellToken, wallet.canonicalTba);
+            if (observed === 0n) return;
+            const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, initial.validated.request.sellToken, encodeApproval(D.lifiDiamond, 0n));
+            const hash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never);
+            this.ledger.recordStepSubmitted(tradeId, "approval-cleanup", hash);
+            const receipt = await this.publicClient.waitForTransactionReceipt({ hash, confirmations: this.config.confirmations, timeout: 90_000 });
+            if (receipt.status !== "success") throw new Error("Approval cleanup transaction reverted.");
+            this.ledger.markStepConfirmed(tradeId, "approval-cleanup");
+            if (await this.allowance(initial.validated.request.sellToken, wallet.canonicalTba) !== 0n) throw new Error("Approval cleanup did not produce zero allowance.");
+          });
+        } catch (cleanupError) {
+          this.ledger.markCleanupRequired(tradeId, cleanupError instanceof Error ? cleanupError.message : "Approval cleanup requires manual reconciliation.");
+          throw error;
+        }
+      }
+      if (!existing.transactionHash) this.ledger.markFailed(tradeId, error instanceof Error ? error.message : "Execution failed");
+      throw error;
+    }
+  }
+
+  async status(id: string) {
+    const trade = this.ledger.getTrade(id);
+    const steps = this.ledger.getSteps(trade.id);
+    let receipt;
+    if (trade.transactionHash) {
+      try { const found = await this.publicClient.getTransactionReceipt({ hash: trade.transactionHash as Hash }); receipt = { status: found.status, blockNumber: found.blockNumber.toString() }; } catch { receipt = { status: "not_found_or_pending" }; }
+    }
+    return { ...trade, steps, receipt };
+  }
+
+  async postToX(id: string) {
+    assertWriteMode(this.config.mode);
+    if (!this.config.xAccessToken) throw new Error("X user access token is not configured.");
+    const trade = this.ledger.getTrade(id);
+    if (trade.status !== "balance_verified" || !trade.details || !trade.transactionHash) throw new Error("Only confirmed, balance-verified trades can be posted.");
+    const finalizedReceipt = await this.publicClient.waitForTransactionReceipt({ hash: trade.transactionHash as Hash, confirmations: this.config.confirmations, timeout: 120_000 });
+    if (finalizedReceipt.status !== "success") throw new Error("Trade receipt is no longer finalized and successful.");
+    if (!this.ledger.claimXPost(trade.id)) throw new Error("Trade was already posted or X posting is already in progress.");
+    try {
+      const postId = await postConfirmedTrade({ tokenId: trade.tokenId, transactionHash: trade.transactionHash, soldRaw: trade.details.soldRaw, boughtRaw: trade.details.boughtRaw, soldSymbol: trade.details.soldSymbol, boughtSymbol: trade.details.boughtSymbol }, this.config.xAccessToken);
+      this.ledger.markXPosted(trade.id, postId);
+      return { tradeId: trade.id, postId, status: "posted" };
+    } catch (error) {
+      this.ledger.markXFailed(trade.id, error instanceof Error ? error.message : "X post failed");
+      throw error;
+    }
+  }
+}

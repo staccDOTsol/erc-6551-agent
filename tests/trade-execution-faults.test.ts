@@ -8,6 +8,7 @@ import { STONKBROKERS_DEPLOYMENT as D } from "../src/adapters/stonkbrokers/deplo
 import type { ValidatedQuote } from "../src/adapters/stonkbrokers/swap-policy.js";
 import { loadConfig } from "../src/env.js";
 import { StonkTradeService } from "../src/services/trade.js";
+import { outerExecuteRequest } from "../src/services/outer-call.js";
 import { SqliteTradeLedger } from "../src/state/trade-ledger.js";
 import { SerializedWriteCoordinator } from "../src/state/write-coordinator.js";
 
@@ -59,6 +60,11 @@ function harness(options: HarnessOptions = {}) {
   let writes = 0;
   let swapReceiptConfirmed = false;
   const adapter = {
+    lifiDiamond: D.lifiDiamond,
+    assertTradeAllowed: vi.fn(async () => undefined),
+    outerExecuteRequest,
+    findTradeAsset: (address: string) => D.stocks.find((stock) => stock.address.toLowerCase() === address.toLowerCase())!,
+    formatTradePost: () => "test",
     loadQuote: vi.fn((id: string) => ({
       persisted: { request: { tokenId: "4444", tba, sellToken: sell, buyToken: buy, sellAmountRaw: "1000", maxSlippageBps: 100, quotedAt: initial.request.quotedAt }, raw: {} },
       validated: id === refreshedQuoteId ? refreshedValidated : initial,

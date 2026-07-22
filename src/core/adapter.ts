@@ -19,3 +19,26 @@ export interface Erc6551CollectionAdapter {
   resolveAccount(tokenId: bigint): Promise<ResolvedTokenBoundAccount>;
   getBalances(tokenId: bigint): Promise<AssetBalance[]>;
 }
+
+export interface TradeAsset { symbol: string; address: Address; decimals: number }
+export interface ValidatedTradeQuote {
+  raw: unknown;
+  request: { tba: Address; sellToken: Address; buyToken: Address; sellAmountRaw: bigint; maxSlippageBps: number; quotedAt: number };
+  calldata: Hex;
+  minimumOutputRaw: bigint;
+  estimatedOutputRaw: bigint;
+  outerSelector: Hex;
+  routeFingerprint: string;
+  expiresAt: number;
+}
+
+export interface ExecutableTradeAdapter extends Erc6551CollectionAdapter {
+  readonly lifiDiamond: Address;
+  readonly accountExecution: "executeCall" | "execute";
+  getQuote(input: { tokenId: string; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number }): Promise<{ quoteId: string }>;
+  loadQuote(quoteId: string, now?: number): { persisted: { request: { tokenId: string; tba: Address; sellToken: Address; buyToken: Address; sellAmountRaw: string; maxSlippageBps: number } }; validated: ValidatedTradeQuote };
+  findTradeAsset(address: string): TradeAsset;
+  assertTradeAllowed(sellToken: Address, buyToken: Address): Promise<void>;
+  outerExecuteRequest(input: { tba: Address; owner: Address; target: Address; calldata: Hex }): Record<string, unknown>;
+  formatTradePost(trade: { tokenId: string; transactionHash: string; soldRaw: string; boughtRaw: string; soldSymbol: string; boughtSymbol: string }): string;
+}

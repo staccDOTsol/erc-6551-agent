@@ -1,6 +1,6 @@
 # ERC-6551 Agent
 
-A reusable **Model Context Protocol (MCP) agent framework for ERC-6551 token-bound accounts**, with [StonkBrokers](https://www.stonkbrokers.cash/) as the first public adapter and bounty demonstration.
+A reusable **Model Context Protocol (MCP) agent framework for ERC-6551 token-bound accounts**, with public adapters for [StonkBrokers](https://www.stonkbrokers.cash/) and CCFF00.
 
 The framework separates generic MCP, state, authorization, and transaction controls from collection-specific contracts and policy. Future adapters—including other ERC-6551 collections—can implement the core interface without rewriting the MCP transport or safety machinery.
 
@@ -32,6 +32,7 @@ src/
   mcp/                          Public MCP server and eight tool registrations
   adapters/
     stonkbrokers/               Live addresses, ABIs, derivation, assets, and Fly swap policy
+    ccff00/                     Canonical-registry derivation, Neon wallet policy, and trading lock
   services/                     Outer calls, approvals, execution, receipts, and X
   security/                     Raw-unit validation and owner-signer authorization
   state/                        SQLite trade ledger and serialized write coordinator
@@ -48,6 +49,8 @@ The state and coordination boundaries are modular so a distributed runtime can r
 
 ## Public MCP tools
 
+Select an adapter with `AGENT_ADAPTER=stonkbrokers` or `AGENT_ADAPTER=ccff00`. Only that adapter's tool surface is registered.
+
 | Tool | Purpose |
 |---|---|
 | `get_broker_wallet` | Resolve and independently verify the canonical TBA |
@@ -59,12 +62,14 @@ The state and coordination boundaries are modular so a distributed runtime can r
 | `get_trade_status` | Read persisted steps, transaction, receipt, verification, and X state |
 | `post_trade_to_x` | Post a confirmed trade with server-generated copy; no free-form text |
 
+The CCFF00 adapter exposes `get_neon_wallet`, `get_neon_assets`, `get_neon_balances`, `get_neon_activity`, `get_neon_trade_quote`, `simulate_neon_trade`, `execute_neon_trade`, `get_neon_trade_status`, and `post_neon_trade_to_x`. CCFF00-involving quote, approval, simulation, and execution paths fail closed while the token's live `tradingEnabled()` is false.
+
 ## Runtime modes
 
 ### Read-only — safe default
 
 ```env
-STONK_MODE=readonly
+AGENT_MODE=readonly
 ```
 
 No private key is required. Wallet, asset, balance, quote, and simulation tools work. Transaction execution and X posting are rejected.
@@ -72,11 +77,11 @@ No private key is required. Wallet, asset, balance, quote, and simulation tools 
 ### Write mode
 
 ```env
-STONK_MODE=write
-STONK_OWNER_PRIVATE_KEY=0x...
+AGENT_MODE=write
+AGENT_OWNER_PRIVATE_KEY=0x...
 ```
 
-The key belongs to a **dedicated wallet that currently owns the requested StonkBroker NFT**. Ownership, chain, account derivation, bytecode, balances, and allowance are revalidated immediately before every write.
+The key belongs to a **dedicated wallet that currently owns the requested adapter NFT**. Ownership, chain, account derivation, bytecode, balances, and allowance are revalidated immediately before every write.
 
 The private key:
 
@@ -142,6 +147,10 @@ Account salt is `bytes32(0)`. Account writes use `executeCall(address,uint256,by
 
 Normal StonkBroker minting creates and funds the TBA. The MVP fails closed if a canonical account is unexpectedly undeployed; it does not silently create an anomalous mainnet account.
 
+## Live CCFF00 adapter
+
+The second adapter pins the CCFF00 NFT `0x505A22Ffed8d37ebE580FfD98d2Cdb0021189146`, CCFF00 token `0x73CB777311Dc5e464C53Ddafb4496Fd87fE0eC97`, canonical ERC-6551 registry `0x000000006551c19487814612e58FE06813775758`, implementation `0x03dA8C9df253a4401b08629a6F50E4c4E8e248cC`, and salt `0x448cc5ed5a52db42393a3d48476af932464724d8262648ad18b66d2ffef1a8e0` on chain 4663. It independently reconstructs the standard ERC-6551 v0.3.1 account creation code and verifies the exact token-bound runtime. Writes use `execute(address,uint256,bytes,uint8)` with operation `0` only. Counterfactual wallets are reported as activation-required but are never activated automatically.
+
 ## Local setup
 
 Requirements:
@@ -178,8 +187,13 @@ The HTTP listener binds to loopback and uses the MCP SDK's DNS-rebinding Host va
 
 | Variable | Required | Description |
 |---|---:|---|
-| `STONK_MODE` | yes | `readonly` or `write` |
-| `STONK_RPC_URL` | no | Robinhood mainnet RPC override |
+| `AGENT_ADAPTER` | yes | `stonkbrokers` or `ccff00` |
+| `AGENT_MODE` | yes | `readonly` or `write` |
+| `AGENT_RPC_URL` | no | Robinhood mainnet RPC override |
+| `AGENT_OWNER_PRIVATE_KEY` | write only | Dedicated current NFT-owner signer |
+| `CCFF00_MAX_RAW` | no | Digits-only CCFF00 raw-unit ceiling |
+| `STONK_MODE` | legacy alias | Adapter-neutral `AGENT_MODE` takes precedence |
+| `STONK_RPC_URL` | legacy alias | Adapter-neutral `AGENT_RPC_URL` takes precedence |
 | `STONK_STATE_PATH` | no | SQLite ledger path |
 | `PORT` | no | Loopback HTTP port; default `8787` |
 | `STONK_OWNER_PRIVATE_KEY` | write only | Dedicated current NFT-owner signer |
@@ -205,9 +219,10 @@ npm run typecheck
 npm run build
 npm audit
 npm run verify:live -- 4444
+AGENT_ADAPTER=ccff00 npm run verify:live -- 9751
 ```
 
-`verify:live` performs only RPC reads against token `4444` by default. It verifies startup deployment values, canonical account derivation, account identity, owner, and balances. It does not quote, sign, post, or write.
+`verify:live` performs only RPC reads against StonkBroker `4444`, or Neon `9751` when the CCFF00 adapter is selected. It verifies startup deployment values, canonical account derivation, account identity, owner, trading lock, and balances. It does not quote, sign, post, or write.
 
 ## Controlled tiny live-trade procedure
 

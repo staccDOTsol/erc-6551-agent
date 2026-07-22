@@ -4,17 +4,15 @@ import { assertSignerOwnsNft, assertWriteMode } from "../security/authorization.
 import type { SqliteTradeLedger } from "../state/trade-ledger.js";
 import type { SerializedWriteCoordinator } from "../state/write-coordinator.js";
 import { approvalPlan, verifyTradeBalanceChanges } from "./approvals.js";
-import { encodeApproval, outerExecuteRequest } from "./outer-call.js";
-import { postConfirmedTrade } from "./x.js";
-import { erc20Abi } from "../adapters/stonkbrokers/abis.js";
-import { StonkBrokersAdapter } from "../adapters/stonkbrokers/adapter.js";
-import { STONKBROKERS_DEPLOYMENT as D } from "../adapters/stonkbrokers/deployment.js";
-import { findStock } from "../adapters/stonkbrokers/startup.js";
-import { assertSafeQuoteRefresh } from "../adapters/stonkbrokers/swap-policy.js";
+import { encodeApproval } from "./outer-call.js";
+import { postTextToX } from "./x.js";
+import { erc20Abi } from "../core/erc20.js";
+import type { ExecutableTradeAdapter } from "../core/adapter.js";
+import { assertSafeQuoteRefresh } from "../core/trade-policy.js";
 
 export class StonkTradeService {
   constructor(
-    readonly adapter: StonkBrokersAdapter,
+    readonly adapter: ExecutableTradeAdapter,
     readonly config: AgentConfig,
     readonly ledger: SqliteTradeLedger,
     readonly coordinator: SerializedWriteCoordinator,
@@ -23,14 +21,18 @@ export class StonkTradeService {
     readonly account?: Account,
   ) {}
 
+  private diamond(): Address { return this.adapter.lifiDiamond; }
+  private async assertTradeAllowed(sell: Address, buy: Address): Promise<void> {
+    await this.adapter.assertTradeAllowed(sell, buy);
+  }
   private async allowance(token: Address, owner: Address): Promise<bigint> {
-    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, D.lifiDiamond] });
+    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, this.diamond()] });
   }
   private async balance(token: Address, owner: Address): Promise<bigint> {
     return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [owner] });
   }
   private async simulateOuter(tba: Address, owner: Address | Account, target: Address, calldata: Hex) {
-    const request = outerExecuteRequest({ tba, owner: owner as Address, target, calldata });
+    const request = this.adapter.outerExecuteRequest({ tba, owner: owner as Address, target, calldata });
     const simulation = await this.publicClient.simulateContract(request as never);
     const estimatedGas = await this.publicClient.estimateContractGas(simulation.request as never);
     return { request: simulation.request, estimatedGas };
@@ -40,15 +42,16 @@ export class StonkTradeService {
     const { persisted, validated } = this.adapter.loadQuote(quoteId);
     const tokenId = BigInt(persisted.request.tokenId);
     const wallet = await this.adapter.resolveAccount(tokenId);
+    await this.assertTradeAllowed(validated.request.sellToken, validated.request.buyToken);
     const currentAllowance = await this.allowance(validated.request.sellToken, wallet.canonicalTba);
     const approvals = [];
     for (const amount of approvalPlan(currentAllowance, validated.request.sellAmountRaw)) {
-      const result = await this.simulateOuter(wallet.canonicalTba, wallet.owner, validated.request.sellToken, encodeApproval(D.lifiDiamond, amount));
+      const result = await this.simulateOuter(wallet.canonicalTba, wallet.owner, validated.request.sellToken, encodeApproval(this.diamond(), amount));
       approvals.push({ amountRaw: amount.toString(), estimatedGas: result.estimatedGas.toString() });
     }
     let swap: { simulated: boolean; estimatedGas?: string; reason?: string };
     if (currentAllowance === validated.request.sellAmountRaw) {
-      const result = await this.simulateOuter(wallet.canonicalTba, wallet.owner, D.lifiDiamond, validated.calldata);
+      const result = await this.simulateOuter(wallet.canonicalTba, wallet.owner, this.diamond(), validated.calldata);
       swap = { simulated: true, estimatedGas: result.estimatedGas.toString() };
     } else {
       swap = { simulated: false, reason: "Complete swap simulation requires the exact approval to be confirmed first; execute_trade performs and rechecks it before any swap broadcast." };
@@ -73,6 +76,7 @@ export class StonkTradeService {
         assertSignerOwnsNft(wallet.owner, this.account!.address);
         if (!wallet.deployed) throw new Error("Canonical TBA is not deployed; automatic creation is intentionally not enabled in this MVP.");
         let validated = initial.validated;
+        await this.assertTradeAllowed(validated.request.sellToken, validated.request.buyToken);
         const authorizedMinimumOutput = validated.minimumOutputRaw;
         const authorizedQuote = validated;
         let executedQuoteId = quoteId;
@@ -85,8 +89,9 @@ export class StonkTradeService {
           wallet = await this.adapter.resolveAccount(tokenId);
           assertSignerOwnsNft(wallet.owner, this.account!.address);
           const amount = amounts[index];
+          await this.assertTradeAllowed(validated.request.sellToken, validated.request.buyToken);
           const step = amount === 0n ? "approval-reset" : "approval-exact";
-          const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, validated.request.sellToken, encodeApproval(D.lifiDiamond, amount));
+          const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, validated.request.sellToken, encodeApproval(this.diamond(), amount));
           const hash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never);
           this.ledger.recordStepSubmitted(tradeId, step, hash);
           let receipt;
@@ -116,7 +121,8 @@ export class StonkTradeService {
         const finalAllowance = await this.allowance(validated.request.sellToken, wallet.canonicalTba);
         if (finalAllowance !== validated.request.sellAmountRaw) throw new Error("Exact swap allowance is no longer present.");
         if (await this.balance(validated.request.sellToken, wallet.canonicalTba) < validated.request.sellAmountRaw) throw new Error("Source balance changed before swap submission.");
-        const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, D.lifiDiamond, validated.calldata);
+        await this.assertTradeAllowed(validated.request.sellToken, validated.request.buyToken);
+        const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, this.diamond(), validated.calldata);
         swapSubmissionAttempted = true;
         const transactionHash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never) as Hash;
         this.ledger.markSubmitted(tradeId, transactionHash);
@@ -136,8 +142,8 @@ export class StonkTradeService {
             this.allowance(validated.request.sellToken, wallet.canonicalTba),
           ]);
           const changes = verifyTradeBalanceChanges({ sellBefore, sellAfter, buyBefore, buyAfter, input: validated.request.sellAmountRaw, minimumOutput: validated.minimumOutputRaw, residualAllowance });
-          const sold = findStock(validated.request.sellToken);
-          const bought = findStock(validated.request.buyToken);
+          const sold = this.adapter.findTradeAsset(validated.request.sellToken);
+          const bought = this.adapter.findTradeAsset(validated.request.buyToken);
           const details = { transactionHash, authorizedQuoteId: quoteId, executedQuoteId, authorizedMinimumOutputRaw: authorizedMinimumOutput.toString(), executedMinimumOutputRaw: validated.minimumOutputRaw.toString(), soldRaw: changes.soldRaw.toString(), boughtRaw: changes.boughtRaw.toString(), soldSymbol: sold.symbol, boughtSymbol: bought.symbol };
           this.ledger.markBalanceVerified(tradeId, details);
           let xPostStatus = "disabled";
@@ -164,7 +170,7 @@ export class StonkTradeService {
             assertSignerOwnsNft(wallet.owner, this.account!.address);
             const observed = await this.allowance(initial.validated.request.sellToken, wallet.canonicalTba);
             if (observed === 0n) return;
-            const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, initial.validated.request.sellToken, encodeApproval(D.lifiDiamond, 0n));
+            const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, initial.validated.request.sellToken, encodeApproval(this.diamond(), 0n));
             const hash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never);
             this.ledger.recordStepSubmitted(tradeId, "approval-cleanup", hash);
             const receipt = await this.publicClient.waitForTransactionReceipt({ hash, confirmations: this.config.confirmations, timeout: 90_000 });
@@ -218,7 +224,8 @@ export class StonkTradeService {
     if (finalizedReceipt.status !== "success") throw new Error("Trade receipt is no longer finalized and successful.");
     if (!this.ledger.claimXPost(trade.id)) throw new Error("Trade was already posted or X posting is already in progress.");
     try {
-      const postId = await postConfirmedTrade({ tokenId: trade.tokenId, transactionHash: trade.transactionHash, soldRaw: trade.details.soldRaw, boughtRaw: trade.details.boughtRaw, soldSymbol: trade.details.soldSymbol, boughtSymbol: trade.details.boughtSymbol }, this.config.xAccessToken);
+      const text = this.adapter.formatTradePost({ tokenId: trade.tokenId, transactionHash: trade.transactionHash, soldRaw: trade.details.soldRaw, boughtRaw: trade.details.boughtRaw, soldSymbol: trade.details.soldSymbol, boughtSymbol: trade.details.boughtSymbol });
+      const postId = await postTextToX(text, this.config.xAccessToken);
       this.ledger.markXPosted(trade.id, postId);
       return { tradeId: trade.id, postId, status: "posted" };
     } catch (error) {
@@ -227,3 +234,5 @@ export class StonkTradeService {
     }
   }
 }
+
+

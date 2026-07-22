@@ -181,7 +181,7 @@ node dist/index.js
 # MCP:    http://127.0.0.1:8787/mcp
 ```
 
-The HTTP listener binds to loopback and uses the MCP SDK's DNS-rebinding Host validation. Allowed `Host` hostnames are `127.0.0.1`, `localhost`, and `agent.hoodstreet.capital` (for a future Cloudflare Tunnel fronting loopback). Public MCP URL form is `https://agent.hoodstreet.capital/mcp` (no trailing characters). Write-mode HTTP refuses to start without `MCP_HTTP_AUTH_TOKEN`, rejects browser-origin requests, and requires the bearer token on `/mcp`. Stdio remains the preferred write-mode boundary. Put TLS and stronger identity-aware authentication in a reviewed gateway before any remote exposure. Do not use `agent.ccff00.club`.
+The HTTP listener binds to loopback and uses the MCP SDK's DNS-rebinding Host validation. Allowed Host header hostnames are 127.0.0.1, localhost, and agent.hoodstreet.capital (for a future Cloudflare Tunnel fronting loopback). Public MCP URL form is https://agent.hoodstreet.capital/mcp (no trailing characters or backticks). Write-mode HTTP refuses to start without MCP_HTTP_AUTH_TOKEN, rejects browser-origin requests, and requires the bearer token on the /mcp path. Stdio remains the preferred write-mode boundary. Put TLS and stronger identity-aware authentication in a reviewed gateway before any remote exposure. Do not use agent.ccff00.club.
 
 ## Environment variables
 

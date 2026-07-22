@@ -108,6 +108,14 @@ Swap policy is deliberately narrow:
 
 Different nonzero allowances are reset to zero before an exact approval. Every write is simulated and gas-estimated as the complete outer TBA call. Submitted hashes are persisted before receipt waiting; uncertain submissions are not automatically rebroadcast. If approval succeeds but execution fails before swap submission, the service attempts a separately simulated zero-allowance cleanup and records `approval_cleanup_required` when cleanup cannot be confirmed.
 
+Uncertain transaction boundaries are durable and fail closed:
+
+- `approval_confirmation_unknown` — an approval hash exists but confirmation timed out; no cleanup or continuation is attempted.
+- `approval_reconciliation_required` — a later status check found that approval confirmed; a human must reconcile allowance before any new trade.
+- `submission_unknown` — the swap broadcast call returned no hash; approval cleanup is intentionally blocked because the swap may have landed.
+- `submitted` — a swap hash is durable but its receipt is pending or unavailable.
+- `confirmed` — a later status check reconciled a successful persisted receipt without rebroadcasting.
+
 When onchain approval time forces a quote refresh, the refreshed quote is fully decoded and accepted only if the exact request and reviewed route fingerprint are unchanged and its minimum output is no worse than the originally authorized quote. Both quote IDs and both minimums are persisted in the trade record.
 
 A successful swap requires:

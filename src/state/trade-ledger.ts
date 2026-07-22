@@ -82,12 +82,24 @@ export class SqliteTradeLedger {
     if (result.changes !== 1) throw new Error("Trade cannot be marked balance-verified from its current state.");
   }
 
+  markApprovalConfirmationUnknown(id: string, error: string): void {
+    this.db.prepare("UPDATE trades SET status='approval_confirmation_unknown', error=? WHERE id=? AND transaction_hash IS NULL AND status='executing'").run(error, id);
+  }
+
+  markApprovalReconciliationRequired(id: string): void {
+    this.db.prepare("UPDATE trades SET status='approval_reconciliation_required' WHERE id=? AND status='approval_confirmation_unknown'").run(id);
+  }
+
+  markSubmissionUnknown(id: string, error: string): void {
+    this.db.prepare("UPDATE trades SET status='submission_unknown', error=? WHERE id=? AND transaction_hash IS NULL AND status='executing'").run(error, id);
+  }
+
   markCleanupRequired(id: string, error: string): void {
     this.db.prepare("UPDATE trades SET status='approval_cleanup_required', error=? WHERE id=? AND transaction_hash IS NULL").run(error, id);
   }
 
   markFailed(id: string, error: string): void {
-    this.db.prepare("UPDATE trades SET status='failed', error=? WHERE id=? AND transaction_hash IS NULL").run(error, id);
+    this.db.prepare("UPDATE trades SET status='failed', error=? WHERE id=? AND transaction_hash IS NULL AND status='executing'").run(error, id);
   }
 
   claimXPost(id: string): boolean {

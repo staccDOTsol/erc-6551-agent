@@ -66,6 +66,7 @@ export class StonkTradeService {
     if (!this.ledger.claimExecution(tradeId)) throw new Error("This quote has already been executed or is already in progress.");
 
     let exactApprovalConfirmed = false;
+    let swapSubmissionAttempted = false;
     try {
       return await this.coordinator.run(async () => {
         let wallet = await this.adapter.resolveAccount(tokenId);
@@ -88,7 +89,13 @@ export class StonkTradeService {
           const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, validated.request.sellToken, encodeApproval(D.lifiDiamond, amount));
           const hash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never);
           this.ledger.recordStepSubmitted(tradeId, step, hash);
-          const receipt = await this.publicClient.waitForTransactionReceipt({ hash, confirmations: this.config.confirmations, timeout: 90_000 });
+          let receipt;
+          try {
+            receipt = await this.publicClient.waitForTransactionReceipt({ hash, confirmations: this.config.confirmations, timeout: 90_000 });
+          } catch (error) {
+            this.ledger.markApprovalConfirmationUnknown(tradeId, error instanceof Error ? error.message : `${step} confirmation outcome is unknown.`);
+            throw error;
+          }
           if (receipt.status !== "success") throw new Error(`${step} transaction reverted.`);
           this.ledger.markStepConfirmed(tradeId, step);
           if (amount === validated.request.sellAmountRaw) exactApprovalConfirmed = true;
@@ -110,6 +117,7 @@ export class StonkTradeService {
         if (finalAllowance !== validated.request.sellAmountRaw) throw new Error("Exact swap allowance is no longer present.");
         if (await this.balance(validated.request.sellToken, wallet.canonicalTba) < validated.request.sellAmountRaw) throw new Error("Source balance changed before swap submission.");
         const { request } = await this.simulateOuter(wallet.canonicalTba, this.account!, D.lifiDiamond, validated.calldata);
+        swapSubmissionAttempted = true;
         const transactionHash = await this.walletClient!.writeContract({ ...(request as object), account: this.account! } as never) as Hash;
         this.ledger.markSubmitted(tradeId, transactionHash);
         const receipt = await this.publicClient.waitForTransactionReceipt({ hash: transactionHash, confirmations: this.config.confirmations, timeout: 120_000 });
@@ -145,6 +153,10 @@ export class StonkTradeService {
       });
     } catch (error) {
       const existing = this.ledger.getTrade(tradeId);
+      if (!existing.transactionHash && swapSubmissionAttempted) {
+        this.ledger.markSubmissionUnknown(tradeId, error instanceof Error ? error.message : "Swap submission outcome is unknown.");
+        throw error;
+      }
       if (!existing.transactionHash && exactApprovalConfirmed) {
         try {
           await this.coordinator.run(async () => {
@@ -171,11 +183,28 @@ export class StonkTradeService {
   }
 
   async status(id: string) {
-    const trade = this.ledger.getTrade(id);
-    const steps = this.ledger.getSteps(trade.id);
+    let trade = this.ledger.getTrade(id);
+    let steps = this.ledger.getSteps(trade.id);
+    for (const step of steps.filter((candidate) => candidate.status === "submitted")) {
+      try {
+        const stepReceipt = await this.publicClient.getTransactionReceipt({ hash: step.transactionHash as Hash });
+        if (stepReceipt.status === "success") this.ledger.markStepConfirmed(trade.id, step.step);
+      } catch { /* still pending or unavailable; preserve submitted state */ }
+    }
+    steps = this.ledger.getSteps(trade.id);
+    if (trade.status === "approval_confirmation_unknown" && steps.length > 0 && steps.every((step) => step.status === "confirmed")) {
+      this.ledger.markApprovalReconciliationRequired(trade.id);
+      trade = this.ledger.getTrade(trade.id);
+    }
     let receipt;
     if (trade.transactionHash) {
-      try { const found = await this.publicClient.getTransactionReceipt({ hash: trade.transactionHash as Hash }); receipt = { status: found.status, blockNumber: found.blockNumber.toString() }; } catch { receipt = { status: "not_found_or_pending" }; }
+      try {
+        const found = await this.publicClient.getTransactionReceipt({ hash: trade.transactionHash as Hash });
+        receipt = { status: found.status, blockNumber: found.blockNumber.toString() };
+        if (trade.status === "submitted" && found.status === "success") this.ledger.markConfirmed(trade.id);
+        if (["submitted", "confirmed"].includes(trade.status) && found.status !== "success") this.ledger.markVerificationFailed(trade.id, "Reconciled swap receipt reverted.");
+        trade = this.ledger.getTrade(trade.id);
+      } catch { receipt = { status: "not_found_or_pending" }; }
     }
     return { ...trade, steps, receipt };
   }

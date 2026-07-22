@@ -8,7 +8,14 @@ import { assertHttpSecurityConfig, httpSecurity } from "./security/http.js";
 
 const application = await createApplication();
 assertHttpSecurityConfig(application.config);
-const app = createMcpExpressApp({ host: "127.0.0.1" });
+const app = createMcpExpressApp({
+  host: "127.0.0.1",
+  allowedHosts: [
+    "127.0.0.1",
+    "localhost",
+    "agent.hoodstreet.capital",
+  ],
+});
 app.use("/mcp", httpSecurity(application.config));
 app.use(express.json({ limit: "256kb" }));
 app.get("/health", (_req, res) => res.json({ ok: true, service: "erc-6551-agent", adapter: application.adapter.id, mode: application.config.mode, chainId: 4663 }));

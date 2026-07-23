@@ -15,6 +15,12 @@ describe("runtime modes", () => {
   it("keeps automatic X posting disabled by default", () => {
     expect(loadConfig({ STONK_MODE: "readonly" }).autoPostToX).toBe(false);
   });
+  it("keeps browser mint HTTP routes disabled by default", () => {
+    expect(loadConfig({ STONK_MODE: "readonly" }).browserMintApiEnabled).toBe(false);
+  });
+  it("enables browser mint HTTP routes only through the explicit flag", () => {
+    expect(loadConfig({ STONK_MODE: "readonly", HOODSTREET_BROWSER_MINT_API_ENABLED: "true" }).browserMintApiEnabled).toBe(true);
+  });
   it("rejects invalid raw trade limits", () => {
     expect(() => loadConfig({ STONK_MODE: "readonly", STONK_MAX_RAW_AAPL: "1e9" })).toThrow();
   });

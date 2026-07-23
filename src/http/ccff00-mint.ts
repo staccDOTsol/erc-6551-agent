@@ -56,7 +56,8 @@ export function capabilityRateLimit(maxRequests = 30, windowMs = 60_000, maxBuck
 
 const route = "/api/capabilities/ccff00/mint";
 
-export function registerCcff00MintHttp(app: Express, mints: Ccff00MintCapability, allowedOrigins: Set<string>): void {
+export function registerCcff00MintHttp(app: Express, mints: Ccff00MintCapability, allowedOrigins: Set<string>, enabled = false): void {
+  if (!enabled) return;
   const origin = websiteOrigin(allowedOrigins);
   const rateLimit = capabilityRateLimit();
   const guarded = (handler: (request: any) => Promise<unknown>) => async (request: any, response: any) => {

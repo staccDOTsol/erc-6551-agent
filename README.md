@@ -203,6 +203,8 @@ The HTTP listener binds to loopback and uses the MCP SDK's DNS-rebinding Host va
 | `STONK_MAX_SLIPPAGE_BPS` | no | Server slippage ceiling, 1–500 BPS |
 | `STONK_CONFIRMATIONS` | no | Required receipt confirmation depth; default `2` |
 | `MCP_HTTP_AUTH_TOKEN` | write HTTP | Bearer token of at least 32 characters; not needed for stdio |
+| `HOODSTREET_BROWSER_MINT_API_ENABLED` | no | Explicitly enables browser prepare/simulate/confirm routes; default `false` |
+| `HOODSTREET_WEB_ORIGINS` | browser API only | Exact comma-separated origins accepted when the browser mint API is enabled |
 | `STONK_ALLOWED_NESTED_TARGETS` | no | Comma-separated operator-reviewed additions to pinned Fly `callTo`/`approveTo` addresses |
 | `STONK_ALLOWED_NESTED_SELECTORS` | no | Comma-separated operator-reviewed additions to pinned inner selectors |
 | `AUTO_POST_TO_X` | no | Safe default `false` |

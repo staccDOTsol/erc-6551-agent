@@ -22,6 +22,7 @@ const schema = z.object({
   X_USER_ACCESS_TOKEN: z.string().min(1).optional(),
   MCP_HTTP_AUTH_TOKEN: z.string().min(32).optional(),
   HOODSTREET_WEB_ORIGINS: z.string().default("https://hoodstreet.capital"),
+  HOODSTREET_BROWSER_MINT_API_ENABLED: z.enum(["true", "false"]).default("false"),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
 });
 
@@ -42,6 +43,7 @@ export interface AgentConfig {
   xAccessToken?: string;
   httpAuthToken?: string;
   webOrigins: Set<string>;
+  browserMintApiEnabled: boolean;
   port: number;
 }
 
@@ -66,6 +68,7 @@ export function loadConfig(input: NodeJS.ProcessEnv | Record<string, string | un
     xAccessToken: parsed.X_USER_ACCESS_TOKEN,
     httpAuthToken: parsed.MCP_HTTP_AUTH_TOKEN,
     webOrigins: new Set(parsed.HOODSTREET_WEB_ORIGINS.split(",").map((value) => value.trim()).filter(Boolean)),
+    browserMintApiEnabled: parsed.HOODSTREET_BROWSER_MINT_API_ENABLED === "true",
     port: parsed.PORT,
   };
 }

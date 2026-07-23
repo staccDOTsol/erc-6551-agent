@@ -19,7 +19,7 @@ const app = createMcpExpressApp({
 });
 app.use("/mcp", httpSecurity(application.config));
 app.use(express.json({ limit: "256kb" }));
-if (application.mints) registerCcff00MintHttp(app, application.mints, application.config.webOrigins);
+if (application.mints) registerCcff00MintHttp(app, application.mints, application.config.webOrigins, application.config.browserMintApiEnabled);
 app.get("/health", (_req, res) => res.json({ ok: true, service: "erc-6551-agent", adapter: application.adapter.id, mode: application.config.mode, chainId: 4663 }));
 app.post("/mcp", async (req, res) => {
   const server = createMcpServer(application);

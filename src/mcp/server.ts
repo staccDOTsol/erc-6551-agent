@@ -42,7 +42,11 @@ export function createMcpServer(context: McpContext): McpServer {
       if (!context.mints) throw new Error("CCFF00 mint capability is unavailable.");
       return context.mints.execute(operationId);
     }));
-    server.registerTool("get_ccff00_mint_status", { description: "Read persisted CCFF00 mint preparation, simulation, receipt, and verification status.", inputSchema: { operationIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ operationIdOrHash }) => {
+    server.registerTool("recover_ccff00_mint", { description: "Explicitly rebroadcast a hash-verified persisted CCFF00 signed transaction in write mode, then reconcile its receipt.", inputSchema: { operationIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ operationIdOrHash }) => {
+      if (!context.mints) throw new Error("CCFF00 mint capability is unavailable.");
+      return context.mints.recover(operationIdOrHash);
+    }));
+    server.registerTool("get_ccff00_mint_status", { description: "Read persisted CCFF00 mint preparation, simulation, receipt, and verification status without broadcasting.", inputSchema: { operationIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ operationIdOrHash }) => {
       if (!context.mints) throw new Error("CCFF00 mint capability is unavailable.");
       return context.mints.status(operationIdOrHash);
     }));

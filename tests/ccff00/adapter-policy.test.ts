@@ -6,7 +6,7 @@ import { Ccff00Adapter } from "../../src/adapters/ccff00/adapter.js";
 import { CCFF00_DEPLOYMENT as D } from "../../src/adapters/ccff00/deployment.js";
 
 const names = ["get_neon_wallet", "get_neon_assets", "get_neon_balances", "get_neon_activity", "get_neon_trade_quote", "simulate_neon_trade", "execute_neon_trade", "get_neon_trade_status", "post_neon_trade_to_x"];
-const mintNames = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "get_ccff00_mint_status"];
+const mintNames = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "recover_ccff00_mint", "get_ccff00_mint_status"];
 
 describe("CCFF00 adapter surface and lock", () => {
   it("preserves the nine Neon tools and adds only focused mint tools", async () => {

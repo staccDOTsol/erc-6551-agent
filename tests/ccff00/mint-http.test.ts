@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { registerCcff00MintHttp } from "../../src/http/ccff00-mint.js";
+import { capabilityClientIdentity, registerCcff00MintHttp } from "../../src/http/ccff00-mint.js";
 
 const servers: http.Server[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve())))); });
@@ -48,15 +48,45 @@ describe("CCFF00 mint website HTTP adapter", () => {
     expect(mints.prepare).toHaveBeenCalledTimes(30);
   });
 
-  it("cannot bypass the global capability limit by rotating forwarded client identities", async () => {
+  it("does not let one throttled client consume the global safety budget", async () => {
+    const mints = { prepare: vi.fn().mockResolvedValue({ operationId: "op" }), simulate: vi.fn(), confirmExternal: vi.fn() };
+    const port = await appWith(mints);
+    for (let index = 0; index < 301; index += 1) {
+      await post(port, "/api/capabilities/ccff00/mint/prepare", "https://hoodstreet.capital", { parentWallet: "0x2222222222222222222222222222222222222222", quantity: "1" });
+    }
+    const freshClient = await post(port, "/api/capabilities/ccff00/mint/prepare", "https://hoodstreet.capital", { parentWallet: "0x2222222222222222222222222222222222222222", quantity: "1" }, { "cf-connecting-ip": "198.51.100.99" });
+    expect(freshClient.status).toBe(200);
+    expect(mints.prepare).toHaveBeenCalledTimes(31);
+  });
+
+  it("uses forwarded identity only across the loopback proxy boundary", () => {
+    expect(capabilityClientIdentity("203.0.113.9", "198.51.100.4")).toBe("203.0.113.9");
+    expect(capabilityClientIdentity("127.0.0.1", "198.51.100.4")).toBe("198.51.100.4");
+    expect(capabilityClientIdentity("::ffff:127.0.0.1", "not-an-ip")).toBe("::ffff:127.0.0.1");
+  });
+
+  it("keeps the global safety ceiling separate from the per-client limit", async () => {
     const mints = { prepare: vi.fn().mockResolvedValue({ operationId: "op" }), simulate: vi.fn(), confirmExternal: vi.fn() };
     const port = await appWith(mints);
     let response;
     for (let index = 0; index < 31; index += 1) {
       response = await post(port, "/api/capabilities/ccff00/mint/prepare", "https://hoodstreet.capital", { parentWallet: "0x2222222222222222222222222222222222222222", quantity: "1" }, { "cf-connecting-ip": `198.51.100.${index + 1}` });
     }
+    expect(response?.status).toBe(200);
+    expect(mints.prepare).toHaveBeenCalledTimes(31);
+  });
+
+  it("enforces the higher global safety ceiling under identity rotation", async () => {
+    const mints = { prepare: vi.fn().mockResolvedValue({ operationId: "op" }), simulate: vi.fn(), confirmExternal: vi.fn() };
+    const port = await appWith(mints);
+    let response;
+    for (let index = 0; index < 301; index += 1) {
+      const third = Math.floor(index / 250);
+      const fourth = (index % 250) + 1;
+      response = await post(port, "/api/capabilities/ccff00/mint/prepare", "https://hoodstreet.capital", { parentWallet: "0x2222222222222222222222222222222222222222", quantity: "1" }, { "cf-connecting-ip": `198.51.${third}.${fourth}` });
+    }
     expect(response?.status).toBe(429);
-    expect(mints.prepare).toHaveBeenCalledTimes(30);
+    expect(mints.prepare).toHaveBeenCalledTimes(300);
   });
 
   it("rejects an unknown browser origin before invoking the capability", async () => {

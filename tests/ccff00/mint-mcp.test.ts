@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createMcpServer } from "../../src/mcp/server.js";
 
 const existing = ["get_neon_wallet", "get_neon_assets", "get_neon_balances", "get_neon_activity", "get_neon_trade_quote", "simulate_neon_trade", "execute_neon_trade", "get_neon_trade_status", "post_neon_trade_to_x"];
-const mint = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "get_ccff00_mint_status"];
+const mint = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "recover_ccff00_mint", "get_ccff00_mint_status"];
 
 async function withClient(context: any, run: (client: Client) => Promise<void>) {
   const server = createMcpServer(context);
@@ -15,7 +15,7 @@ async function withClient(context: any, run: (client: Client) => Promise<void>) 
 }
 
 describe("CCFF00 mint MCP surface", () => {
-  it("preserves all nine Neon tools and adds only the four mint lifecycle tools", async () => {
+  it("preserves all nine Neon tools and adds only the five mint lifecycle tools", async () => {
     await withClient({ adapter: { id: "ccff00" }, trades: {}, mints: {} }, async (client) => {
       expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...existing, ...mint].sort());
     });
@@ -26,6 +26,7 @@ describe("CCFF00 mint MCP surface", () => {
       prepare: vi.fn().mockResolvedValue({ operationId: "op" }),
       simulate: vi.fn().mockResolvedValue({ status: "simulated" }),
       execute: vi.fn().mockResolvedValue({ status: "verified" }),
+      recover: vi.fn().mockResolvedValue({ status: "submitted" }),
       status: vi.fn().mockReturnValue({ status: "verified" }),
     };
     const account = { address: "0x2222222222222222222222222222222222222222" };
@@ -33,11 +34,13 @@ describe("CCFF00 mint MCP surface", () => {
       await client.callTool({ name: "prepare_ccff00_mint", arguments: { quantity: "2" } });
       await client.callTool({ name: "simulate_ccff00_mint", arguments: { operationId: "11111111-1111-4111-8111-111111111111" } });
       await client.callTool({ name: "execute_ccff00_mint", arguments: { operationId: "11111111-1111-4111-8111-111111111111" } });
+      await client.callTool({ name: "recover_ccff00_mint", arguments: { operationIdOrHash: "op" } });
       await client.callTool({ name: "get_ccff00_mint_status", arguments: { operationIdOrHash: "op" } });
     });
     expect(mints.prepare).toHaveBeenCalledWith({ parentWallet: account.address, quantity: 2n, submissionMode: "agent-controlled" });
     expect(mints.simulate).toHaveBeenCalledOnce();
     expect(mints.execute).toHaveBeenCalledOnce();
+    expect(mints.recover).toHaveBeenCalledWith("op");
     expect(mints.status).toHaveBeenCalledOnce();
   });
 });

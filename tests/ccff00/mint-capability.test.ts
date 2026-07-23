@@ -176,7 +176,7 @@ describe("CCFF00 mint capability", () => {
     });
     vi.mocked((base.client as any).sendRawTransaction).mockResolvedValue(hash);
     Object.assign(base.client, { getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")) });
-    const recovered = await capability.status(prepared.operationId);
+    const recovered = await capability.recover(prepared.operationId);
     expect(recovered.status).toBe("submitted");
     expect((base.client as any).sendRawTransaction).toHaveBeenLastCalledWith({ serializedTransaction: serialized });
   });
@@ -205,7 +205,8 @@ describe("CCFF00 mint capability", () => {
       sendRawTransaction: vi.fn().mockResolvedValue(hash),
       getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")),
     });
-    const result = await base.capability.status(prepared.operationId);
+    const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
+    const result = await writable.recover(prepared.operationId);
     expect(result.status).toBe("submitted");
     expect((base.client as any).sendRawTransaction).toHaveBeenCalledWith({ serializedTransaction: serialized });
   });
@@ -221,7 +222,122 @@ describe("CCFF00 mint capability", () => {
       getTransactionReceipt: vi.fn().mockResolvedValue({ status: "reverted", blockNumber: 100n, blockHash: `0x${"ef".repeat(32)}`, logs: [] }),
       getBlockNumber: vi.fn().mockResolvedValue(102n),
     });
-    const result = await base.capability.status(prepared.operationId);
+    const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
+    const result = await writable.recover(prepared.operationId);
     expect(result.status).toBe("reverted");
+  });
+
+  it("never broadcasts or exposes serialized bytes from status in either runtime mode", async () => {
+    const base = harness();
+    const serialized = "0x1234" as const;
+    const hash = keccak256(serialized);
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "agent-controlled" });
+    base.store.update(prepared.operationId, { status: "signed", serializedTransaction: serialized, transactionHash: hash, nonce: "7" });
+    const sendRawTransaction = vi.fn();
+    Object.assign(base.client, { sendRawTransaction, getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")) });
+    const readonly = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "readonly" });
+    const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
+    const readonlyResult = await readonly.status(prepared.operationId);
+    const writableResult = await writable.status(prepared.operationId);
+    await expect(readonly.recover(prepared.operationId)).rejects.toThrow(/disabled in read-only mode/i);
+    expect(sendRawTransaction).not.toHaveBeenCalled();
+    expect(readonlyResult).not.toHaveProperty("serializedTransaction");
+    expect(writableResult).not.toHaveProperty("serializedTransaction");
+    expect(base.records.get(prepared.operationId).serializedTransaction).toBe(serialized);
+  });
+
+  it("refuses to broadcast persisted bytes whose deterministic hash no longer matches", async () => {
+    const base = harness();
+    const expectedHash = keccak256("0x1234");
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "agent-controlled" });
+    base.store.update(prepared.operationId, { status: "signed", serializedTransaction: "0xabcd", transactionHash: expectedHash, nonce: "7" });
+    const sendRawTransaction = vi.fn();
+    Object.assign(base.client, { sendRawTransaction, getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")) });
+    const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
+    const result = await writable.recover(prepared.operationId);
+    expect(sendRawTransaction).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "reconciliation_required" });
+    expect(result).not.toHaveProperty("serializedTransaction");
+  });
+
+  it("accepts a sufficiently confirmed canonical replacement receipt and clears stale verification", async () => {
+    const base = harness();
+    const hash = `0x${"ab".repeat(32)}` as const;
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" });
+    base.store.update(prepared.operationId, {
+      status: "verified",
+      transactionHash: hash,
+      receiptBlockNumber: "90",
+      receiptBlockHash: `0x${"11".repeat(32)}`,
+      result: { tokenIds: ["stale"] },
+    });
+    Object.assign(base.client, {
+      getTransactionReceipt: vi.fn().mockResolvedValue({ status: "reverted", blockNumber: 100n, blockHash: `0x${"22".repeat(32)}`, logs: [] }),
+      getBlockNumber: vi.fn().mockResolvedValue(102n),
+    });
+    const result = await base.capability.status(prepared.operationId);
+    expect(result).toMatchObject({ status: "reverted", receiptBlockNumber: "100", receiptBlockHash: `0x${"22".repeat(32)}` });
+    expect(result).not.toHaveProperty("result");
+  });
+
+  it("re-verifies a reverted receipt that disappears and returns successfully in a new canonical block", async () => {
+    const base = harness();
+    const hash = `0x${"ab".repeat(32)}` as const;
+    const blockHash = `0x${"33".repeat(32)}` as const;
+    const tba = "0x4444444444444444444444444444444444444444" as const;
+    const tokenId = 131n;
+    const logs: any[] = [
+      {
+        address: D.nft,
+        topics: encodeEventTopics({ abi: ccff00NftAbi, eventName: "PublicMint", args: { minter: PARENT, firstTokenId: tokenId } }),
+        data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [1n, 3_000_000_000_000_000n]),
+      },
+      { address: D.nft, topics: encodeEventTopics({ abi: ccff00NftAbi, eventName: "Transfer", args: { from: "0x0000000000000000000000000000000000000000", to: PARENT, tokenId } }), data: "0x" },
+      { address: D.nft, topics: encodeEventTopics({ abi: ccff00NftAbi, eventName: "TokenBoundAccountFunded", args: { tokenId, account: tba } }), data: encodeAbiParameters([{ type: "uint256" }], [10_000n * 10n ** 18n]) },
+    ];
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" });
+    base.store.update(prepared.operationId, { status: "reverted", transactionHash: hash, receiptBlockNumber: "90", receiptBlockHash: `0x${"11".repeat(32)}`, result: { tokenIds: ["stale"] } });
+    Object.assign(base.client, {
+      getTransactionReceipt: vi.fn()
+        .mockRejectedValueOnce(new Error("receipt temporarily unavailable"))
+        .mockResolvedValue({ status: "success", blockNumber: 100n, blockHash, logs }),
+      getBlockNumber: vi.fn().mockResolvedValue(102n),
+    });
+    base.client.readContract.mockImplementation(async ({ functionName }: any) => {
+      if (functionName === "ownerOf") return PARENT;
+      const values: Record<string, unknown> = { publicSaleOpen: true, publicMinted: 130n, PUBLIC_SUPPLY: 9750n, MINT_PRICE: 3_000_000_000_000_000n, MAX_PER_MINT: 3n };
+      return values[functionName];
+    });
+    const capability = new Ccff00MintCapability({
+      publicClient: base.client as never,
+      store: base.store as never,
+      confirmations: 3,
+      resolveNeon: vi.fn(async () => ({ tokenId, owner: PARENT, canonicalTba: tba, nftTba: tba, registryTba: tba, deployed: false, codeBytes: 0, activationRequired: true })),
+    });
+    const missing = await capability.status(prepared.operationId);
+    expect(missing.status).toBe("reconciliation_required");
+    expect(missing).not.toHaveProperty("result");
+    const recovered = await capability.status(prepared.operationId);
+    expect(recovered).toMatchObject({ status: "verified", receiptBlockNumber: "100", receiptBlockHash: blockHash, result: { tokenIds: ["131"] } });
+  });
+
+  it("reconciles a reverted receipt that disappears and returns reverted in a new canonical block", async () => {
+    const base = harness();
+    const hash = `0x${"ab".repeat(32)}` as const;
+    const blockHash = `0x${"44".repeat(32)}` as const;
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" });
+    base.store.update(prepared.operationId, { status: "reverted", transactionHash: hash, receiptBlockNumber: "90", receiptBlockHash: `0x${"11".repeat(32)}`, result: { tokenIds: ["stale"] } });
+    Object.assign(base.client, {
+      getTransactionReceipt: vi.fn()
+        .mockRejectedValueOnce(new Error("receipt temporarily unavailable"))
+        .mockResolvedValue({ status: "reverted", blockNumber: 100n, blockHash, logs: [] }),
+      getBlockNumber: vi.fn().mockResolvedValue(102n),
+    });
+    const missing = await base.capability.status(prepared.operationId);
+    expect(missing.status).toBe("reconciliation_required");
+    expect(missing).not.toHaveProperty("result");
+    const recovered = await base.capability.status(prepared.operationId);
+    expect(recovered).toMatchObject({ status: "reverted", receiptBlockNumber: "100", receiptBlockHash: blockHash });
+    expect(recovered).not.toHaveProperty("result");
   });
 });

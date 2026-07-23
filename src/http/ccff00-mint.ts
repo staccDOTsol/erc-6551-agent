@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { Express, RequestHandler } from "express";
 import { getAddress, isHash, type Hash } from "viem";
 import type { Ccff00MintCapability } from "../capabilities/ccff00/mint.js";
@@ -15,14 +16,20 @@ function websiteOrigin(allowedOrigins: Set<string>): RequestHandler {
   };
 }
 
-function capabilityRateLimit(maxRequests = 30, windowMs = 60_000, maxBuckets = 2_048): RequestHandler {
+const isLoopback = (address: string) => address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
+
+export function capabilityClientIdentity(remoteAddress: string | undefined, forwardedAddress: string | undefined): string {
+  const remote = remoteAddress || "unknown";
+  const forwarded = forwardedAddress?.trim();
+  return isLoopback(remote) && forwarded !== undefined && isIP(forwarded) !== 0 ? forwarded : remote;
+}
+
+function capabilityRateLimit(maxRequests = 30, globalMaxRequests = 300, windowMs = 60_000, maxBuckets = 2_048): RequestHandler {
   const buckets = new Map<string, { startedAt: number; count: number }>();
   let global = { startedAt: Date.now(), count: 0 };
   return (request, response, next) => {
-    const key = request.get("cf-connecting-ip") || request.socket.remoteAddress || "unknown";
+    const key = capabilityClientIdentity(request.socket.remoteAddress, request.get("cf-connecting-ip"));
     const now = Date.now();
-    if (now - global.startedAt >= windowMs) global = { startedAt: now, count: 0 };
-    global.count += 1;
 
     const current = buckets.get(key);
     const bucket = !current || now - current.startedAt >= windowMs ? { startedAt: now, count: 0 } : current;
@@ -33,7 +40,13 @@ function capabilityRateLimit(maxRequests = 30, windowMs = 60_000, maxBuckets = 2
     }
     buckets.delete(key);
     buckets.set(key, bucket);
-    if (global.count > maxRequests || bucket.count > maxRequests) {
+    if (bucket.count > maxRequests) {
+      response.status(429).json({ error: "Mint capability rate limit exceeded." });
+      return;
+    }
+    if (now - global.startedAt >= windowMs) global = { startedAt: now, count: 0 };
+    global.count += 1;
+    if (global.count > globalMaxRequests) {
       response.status(429).json({ error: "Mint capability rate limit exceeded." });
       return;
     }

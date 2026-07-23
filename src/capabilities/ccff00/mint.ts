@@ -248,53 +248,74 @@ export class Ccff00MintCapability {
     return { operationId: record.id, status: "verified", parentWallet: record.parentWallet, transactionHash, receiptBlockNumber: receipt.blockNumber.toString(), receiptBlockHash: receipt.blockHash, quantity: record.quantity, paid: record.totalValue, tokenIds: tokenIds.map(String), neons };
   }
 
+  async recover(operationIdOrHash: string) {
+    if (this.deps.mode !== "write") throw new Error("Mint transaction recovery is disabled in read-only mode.");
+    const record = this.deps.store.get(operationIdOrHash);
+    const transactionHash = record.transactionHash;
+    if (!transactionHash || !record.serializedTransaction || !["signed", "submission_unknown"].includes(record.status)) throw new Error("Mint operation is not eligible for signed transaction recovery.");
+    if (keccak256(record.serializedTransaction).toLowerCase() !== transactionHash.toLowerCase()) {
+      this.deps.store.transition(record.id, [record.status], "reconciliation_required", { error: "Persisted signed mint bytes do not match the deterministic transaction hash.", result: undefined, receiptBlockNumber: undefined, receiptBlockHash: undefined });
+      return this.publicRecord(this.deps.store.get(record.id));
+    }
+    try {
+      const rebroadcastHash = await this.deps.publicClient.sendRawTransaction({ serializedTransaction: record.serializedTransaction });
+      if (rebroadcastHash.toLowerCase() !== transactionHash.toLowerCase()) {
+        this.deps.store.transition(record.id, [record.status], "reconciliation_required", { error: "Recovery broadcast hash did not match the persisted signed mint." });
+        return this.publicRecord(this.deps.store.get(record.id));
+      }
+      this.deps.store.transition(record.id, ["signed", "submission_unknown"], "submitted", { error: undefined });
+    } catch (error) {
+      this.deps.store.transition(record.id, ["signed"], "submission_unknown", { error: error instanceof Error ? error.message : "Signed mint recovery broadcast is uncertain." });
+    }
+    return this.status(record.id);
+  }
+
   async status(operationIdOrHash: string) {
     let record = this.deps.store.get(operationIdOrHash);
     const transactionHash = record.transactionHash;
-    if (!transactionHash) return record;
-    if (["signed", "submission_unknown"].includes(record.status) && record.serializedTransaction) {
-      try {
-        const rebroadcastHash = await this.deps.publicClient.sendRawTransaction({ serializedTransaction: record.serializedTransaction });
-        if (rebroadcastHash.toLowerCase() === transactionHash.toLowerCase()) this.deps.store.transition(record.id, ["signed", "submission_unknown"], "submitted", { error: undefined });
-      } catch { /* already-known or temporarily unavailable; receipt lookup below is authoritative */ }
-      record = this.deps.store.get(record.id);
-    }
+    if (!transactionHash) return this.publicRecord(record);
+    const clearStaleEvidence = { result: undefined, receiptBlockNumber: undefined, receiptBlockHash: undefined };
     let receipt;
     try { receipt = await this.deps.publicClient.getTransactionReceipt({ hash: transactionHash }); }
     catch (error) {
-      if (["confirmed", "verified", "verification_failed"].includes(record.status)) this.deps.store.transition(record.id, [record.status], "reconciliation_required", { error: error instanceof Error ? error.message : "Finalized mint receipt is unavailable." });
-      return this.deps.store.get(record.id);
+      if (["confirmed", "verified", "verification_failed", "reverted"].includes(record.status)) this.deps.store.transition(record.id, [record.status], "reconciliation_required", { ...clearStaleEvidence, error: error instanceof Error ? error.message : "Finalized mint receipt is unavailable." });
+      return this.publicRecord(this.deps.store.get(record.id));
     }
     const latestBlock = await this.deps.publicClient.getBlockNumber();
     const confirmations = latestBlock >= receipt.blockNumber ? latestBlock - receipt.blockNumber + 1n : 0n;
     if (confirmations < BigInt(this.deps.confirmations)) {
-      if (["confirmed", "verified"].includes(record.status)) this.deps.store.transition(record.id, [record.status], "reconciliation_required", { error: "Mint receipt no longer has the configured confirmations." });
-      return this.deps.store.get(record.id);
+      if (["confirmed", "verified", "verification_failed", "reverted"].includes(record.status)) this.deps.store.transition(record.id, [record.status], "reconciliation_required", { ...clearStaleEvidence, error: "Mint receipt no longer has the configured confirmations." });
+      return this.publicRecord(this.deps.store.get(record.id));
     }
     if (!receipt.blockHash) {
-      this.deps.store.transition(record.id, [record.status], "reconciliation_required", { error: "Confirmed mint receipt is missing its block hash." });
-      return this.deps.store.get(record.id);
+      this.deps.store.transition(record.id, [record.status], "reconciliation_required", { ...clearStaleEvidence, error: "Confirmed mint receipt is missing its block hash." });
+      return this.publicRecord(this.deps.store.get(record.id));
     }
     if (record.receiptBlockHash && record.receiptBlockHash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
-      this.deps.store.transition(record.id, [record.status], "reconciliation_required", { error: "Persisted mint receipt block hash changed during reconciliation." });
-      return this.deps.store.get(record.id);
+      this.deps.store.transition(record.id, [record.status], "reconciliation_required", { ...clearStaleEvidence, error: "Mint receipt moved to a new canonical block; re-verification is required." });
+      record = this.deps.store.get(record.id);
     }
     const evidence = { receiptBlockNumber: receipt.blockNumber.toString(), receiptBlockHash: receipt.blockHash };
     if (receipt.status !== "success") {
-      this.deps.store.transition(record.id, ["signed", "submission_unknown", "submitted", "confirmation_unknown", "confirmed", "verified", "verification_failed", "reconciliation_required"], "reverted", { ...evidence, error: "Mint transaction reverted." });
-      return this.deps.store.get(record.id);
+      this.deps.store.transition(record.id, ["signed", "submission_unknown", "submitted", "confirmation_unknown", "confirmed", "verified", "verification_failed", "reconciliation_required"], "reverted", { ...evidence, result: undefined, error: "Mint transaction reverted." });
+      return this.publicRecord(this.deps.store.get(record.id));
     }
-    this.deps.store.transition(record.id, ["signed", "submission_unknown", "submitted", "confirmation_unknown", "reconciliation_required"], "confirmed", evidence);
+    this.deps.store.transition(record.id, ["signed", "submission_unknown", "submitted", "confirmation_unknown", "reconciliation_required"], "confirmed", { ...evidence, result: undefined });
     record = this.deps.store.get(record.id);
     if (["confirmed", "verification_failed"].includes(record.status)) {
       try {
-        const result = await this.verifyReceipt(record, record.transactionHash!, receipt);
+        const result = await this.verifyReceipt(record, transactionHash, receipt);
         this.deps.store.transition(record.id, ["confirmed", "verification_failed"], "verified", { result, error: undefined });
       } catch (error) {
-        this.deps.store.transition(record.id, ["confirmed"], "verification_failed", { error: error instanceof Error ? error.message : "Mint verification failed." });
+        this.deps.store.transition(record.id, ["confirmed"], "verification_failed", { result: undefined, error: error instanceof Error ? error.message : "Mint verification failed." });
       }
     }
-    return this.deps.store.get(record.id);
+    return this.publicRecord(this.deps.store.get(record.id));
+  }
+
+  private publicRecord(record: MintOperationRecord): Omit<MintOperationRecord, "serializedTransaction"> {
+    const { serializedTransaction: _secretSignedBytes, ...safe } = record;
+    return Object.fromEntries(Object.entries(safe).filter(([, value]) => value !== undefined)) as Omit<MintOperationRecord, "serializedTransaction">;
   }
 
   private transaction(record: MintOperationRecord, gas?: bigint) {

@@ -5,15 +5,21 @@ import { SerializedWriteCoordinator } from "./state/write-coordinator.js";
 import { StonkBrokersAdapter } from "./adapters/stonkbrokers/adapter.js";
 import { Ccff00Adapter } from "./adapters/ccff00/adapter.js";
 import { StonkTradeService } from "./services/trade.js";
+import { SqliteOperationLedger } from "./state/operation-ledger.js";
+import { Ccff00MintCapability } from "./capabilities/ccff00/mint.js";
 
 export async function createApplication(config: AgentConfig = loadConfig()) {
   const { publicClient, walletClient, account } = createClients(config);
   const ledger = new SqliteTradeLedger(config.statePath);
   const coordinator = new SerializedWriteCoordinator();
+  const operations = new SqliteOperationLedger(config.statePath);
   const adapter = config.adapter === "ccff00"
     ? new Ccff00Adapter(publicClient, config, ledger)
     : new StonkBrokersAdapter(publicClient, config, ledger);
   await adapter.verifyStartup();
   const trades = new StonkTradeService(adapter, config, ledger, coordinator, publicClient, walletClient, account);
-  return { config, publicClient, ledger, coordinator, adapter, trades };
+  const mints = config.adapter === "ccff00"
+    ? new Ccff00MintCapability({ publicClient, store: operations, confirmations: config.confirmations, mode: config.mode, walletClient, account, coordinator })
+    : undefined;
+  return { config, publicClient, ledger, operations, coordinator, adapter, trades, mints, account };
 }

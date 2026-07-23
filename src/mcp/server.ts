@@ -4,8 +4,10 @@ import type { StonkBrokersAdapter } from "../adapters/stonkbrokers/adapter.js";
 import type { Ccff00Adapter } from "../adapters/ccff00/adapter.js";
 import type { StonkTradeService } from "../services/trade.js";
 import { toolError, toolResult } from "../lib/json.js";
+import type { Ccff00MintCapability } from "../capabilities/ccff00/mint.js";
+import type { Account } from "viem";
 
-export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService }
+export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService; mints?: Ccff00MintCapability; account?: Account }
 const tokenId = z.string().regex(/^[1-9]\d*$/, "Token ID must be a positive digits-only string.");
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const uuid = z.string().uuid();
@@ -27,6 +29,23 @@ export function createMcpServer(context: McpContext): McpServer {
     server.registerTool("execute_neon_trade", { description: "Execute a validated Neon trade in explicitly enabled write mode.", inputSchema: { quoteId: uuid } }, guarded(async ({ quoteId }) => context.trades.execute(quoteId)));
     server.registerTool("get_neon_trade_status", { description: "Read persisted Neon trade, receipt, verification, and X state.", inputSchema: { tradeIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ tradeIdOrHash }) => context.trades.status(tradeIdOrHash)));
     server.registerTool("post_neon_trade_to_x", { description: "Post the canonical CCFF00 Agent Trade message for a confirmed balance-verified trade.", inputSchema: { tradeIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ tradeIdOrHash }) => context.trades.postToX(tradeIdOrHash)));
+    const mintQuantity = z.string().regex(/^[1-9]\d*$/, "Quantity must be a positive digits-only string.");
+    server.registerTool("prepare_ccff00_mint", { description: "Prepare an exact CCFF00 public mint transaction for the configured authorized EOA.", inputSchema: { quantity: mintQuantity } }, guarded(async ({ quantity }) => {
+      if (!context.mints || !context.account) throw new Error("Agent-controlled mint signer is unavailable.");
+      return context.mints.prepare({ parentWallet: context.account.address, quantity: BigInt(quantity), submissionMode: "agent-controlled" });
+    }));
+    server.registerTool("simulate_ccff00_mint", { description: "Revalidate and simulate one prepared CCFF00 mint without broadcasting.", inputSchema: { operationId: uuid } }, guarded(async ({ operationId }) => {
+      if (!context.mints) throw new Error("CCFF00 mint capability is unavailable.");
+      return context.mints.simulate(operationId);
+    }));
+    server.registerTool("execute_ccff00_mint", { description: "Execute a prepared and simulated CCFF00 mint through the configured authorized EOA in write mode.", inputSchema: { operationId: uuid } }, guarded(async ({ operationId }) => {
+      if (!context.mints) throw new Error("CCFF00 mint capability is unavailable.");
+      return context.mints.execute(operationId);
+    }));
+    server.registerTool("get_ccff00_mint_status", { description: "Read persisted CCFF00 mint preparation, simulation, receipt, and verification status.", inputSchema: { operationIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ operationIdOrHash }) => {
+      if (!context.mints) throw new Error("CCFF00 mint capability is unavailable.");
+      return context.mints.status(operationIdOrHash);
+    }));
     return server;
   }
   const adapter = context.adapter as StonkBrokersAdapter;

@@ -5,6 +5,7 @@ import { createApplication } from "./app.js";
 import { createMcpServer } from "./mcp/server.js";
 import { log } from "./lib/log.js";
 import { assertHttpSecurityConfig, httpSecurity } from "./security/http.js";
+import { registerCcff00MintHttp } from "./http/ccff00-mint.js";
 
 const application = await createApplication();
 assertHttpSecurityConfig(application.config);
@@ -18,6 +19,7 @@ const app = createMcpExpressApp({
 });
 app.use("/mcp", httpSecurity(application.config));
 app.use(express.json({ limit: "256kb" }));
+if (application.mints) registerCcff00MintHttp(app, application.mints, application.config.webOrigins);
 app.get("/health", (_req, res) => res.json({ ok: true, service: "erc-6551-agent", adapter: application.adapter.id, mode: application.config.mode, chainId: 4663 }));
 app.post("/mcp", async (req, res) => {
   const server = createMcpServer(application);

@@ -21,6 +21,7 @@ const schema = z.object({
   AUTO_POST_TO_X: z.enum(["true", "false"]).default("false"),
   X_USER_ACCESS_TOKEN: z.string().min(1).optional(),
   MCP_HTTP_AUTH_TOKEN: z.string().min(32).optional(),
+  HOODSTREET_WEB_ORIGINS: z.string().default("https://hoodstreet.capital"),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
 });
 
@@ -40,6 +41,7 @@ export interface AgentConfig {
   autoPostToX: boolean;
   xAccessToken?: string;
   httpAuthToken?: string;
+  webOrigins: Set<string>;
   port: number;
 }
 
@@ -63,6 +65,7 @@ export function loadConfig(input: NodeJS.ProcessEnv | Record<string, string | un
     autoPostToX: parsed.AUTO_POST_TO_X === "true",
     xAccessToken: parsed.X_USER_ACCESS_TOKEN,
     httpAuthToken: parsed.MCP_HTTP_AUTH_TOKEN,
+    webOrigins: new Set(parsed.HOODSTREET_WEB_ORIGINS.split(",").map((value) => value.trim()).filter(Boolean)),
     port: parsed.PORT,
   };
 }

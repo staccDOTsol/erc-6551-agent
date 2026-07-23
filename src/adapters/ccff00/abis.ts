@@ -10,6 +10,15 @@ export const ccff00NftAbi = [
   { type: "function", name: "accountChainId", inputs: [], outputs: [{ type: "uint256" }], stateMutability: "view" },
   { type: "function", name: "tradingActivated", inputs: [], outputs: [{ type: "bool" }], stateMutability: "view" },
   { type: "function", name: "totalSupply", inputs: [], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "PUBLIC_SUPPLY", inputs: [], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "MINT_PRICE", inputs: [], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "MAX_PER_MINT", inputs: [], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "publicSaleOpen", inputs: [], outputs: [{ type: "bool" }], stateMutability: "view" },
+  { type: "function", name: "publicMinted", inputs: [], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "mint", inputs: [{ name: "quantity", type: "uint256" }], outputs: [], stateMutability: "payable" },
+  { type: "event", name: "PublicMint", inputs: [{ name: "minter", type: "address", indexed: true }, { name: "firstTokenId", type: "uint256", indexed: true }, { name: "quantity", type: "uint256", indexed: false }, { name: "paid", type: "uint256", indexed: false }] },
+  { type: "event", name: "Transfer", inputs: [{ name: "from", type: "address", indexed: true }, { name: "to", type: "address", indexed: true }, { name: "tokenId", type: "uint256", indexed: true }] },
+  { type: "event", name: "TokenBoundAccountFunded", inputs: [{ name: "tokenId", type: "uint256", indexed: true }, { name: "account", type: "address", indexed: true }, { name: "amount", type: "uint256", indexed: false }] },
 ] as const;
 
 export const ccff00TokenAbi = [

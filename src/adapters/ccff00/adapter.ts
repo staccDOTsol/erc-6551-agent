@@ -4,11 +4,12 @@ import type { AgentConfig } from "../../env.js";
 import type { ExecutableTradeAdapter } from "../../core/adapter.js";
 import type { SqliteTradeLedger } from "../../state/trade-ledger.js";
 import { parseRawAmount } from "../../security/amounts.js";
-import { ccff00AccountAbi, ccff00TokenAbi, erc20Abi } from "./abis.js";
+import { ccff00TokenAbi, erc20Abi } from "./abis.js";
 import { CCFF00_DEPLOYMENT as D } from "./deployment.js";
 import { resolveNeonWallet } from "./wallet.js";
 import { findCcff00Asset, verifyCcff00Deployment, type VerifiedCcff00Deployment } from "./startup.js";
 import { validateLifiQuote, type LifiQuote, type ValidatedQuote } from "./swap-policy.js";
+import { Ccff00WalletDriver } from "../../wallets/drivers/ccff00-erc6551.js";
 
 export interface PersistedCcff00Quote {
   request: { tokenId: string; tba: Address; sellToken: Address; buyToken: Address; sellAmountRaw: string; maxSlippageBps: number; quotedAt: number };
@@ -19,13 +20,22 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
   readonly id = "ccff00";
   readonly lifiDiamond = D.lifiDiamond;
   readonly accountExecution = "execute" as const;
+  readonly walletDriver: Ccff00WalletDriver;
   private verified?: VerifiedCcff00Deployment;
-  constructor(readonly client: PublicClient, readonly config: AgentConfig, readonly ledger: SqliteTradeLedger, private readonly fetcher: typeof fetch = fetch) {}
+  constructor(readonly client: PublicClient, readonly config: AgentConfig, readonly ledger: SqliteTradeLedger, private readonly fetcher: typeof fetch = fetch) {
+    this.walletDriver = new Ccff00WalletDriver(client);
+  }
 
   async verifyStartup(): Promise<void> { this.verified = await verifyCcff00Deployment(this.client); }
   private deployment(): VerifiedCcff00Deployment { if (!this.verified) throw new Error("CCFF00 deployment has not passed startup verification."); return this.verified; }
   private routePolicy() { return { allowedNestedTargets: new Set([...D.approvedNestedRoutes.map((route) => route.target.toLowerCase()), ...this.config.allowedNestedTargets]), allowedNestedSelectors: new Set([...D.approvedNestedRoutes.map((route) => route.selector.toLowerCase()), ...this.config.allowedNestedSelectors]) }; }
-  async resolveAccount(tokenId: bigint) { return resolveNeonWallet(this.client, tokenId); }
+  async resolveAccount(tokenId: bigint) {
+    const wallet = await this.walletDriver.resolve(
+      { type: "ccff00-erc6551", chainId: D.chainId, tokenId },
+      { address: "0x0000000000000000000000000000000000000000", mode: "external-signature" },
+    );
+    return wallet.metadata as unknown as Awaited<ReturnType<typeof resolveNeonWallet>>;
+  }
   findTradeAsset(address: string) { return findCcff00Asset(address); }
 
   async tradingEnabled(): Promise<boolean> {
@@ -35,23 +45,25 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
     if ((sellToken.toLowerCase() === D.token.toLowerCase() || buyToken.toLowerCase() === D.token.toLowerCase()) && !(await this.tradingEnabled())) throw new Error("CCFF00 trading is locked onchain; quotes, approvals, simulations, and executions involving CCFF00 are disabled.");
   }
   outerExecuteRequest(input: { tba: Address; owner: Address; target: Address; calldata: Hex }) {
-    return { address: input.tba, abi: ccff00AccountAbi, functionName: "execute" as const, args: [input.target, 0n, input.calldata, D.operation] as const, account: input.owner };
+    const wallet = { type: "ccff00-erc6551" as const, chainId: D.chainId, address: input.tba, controller: input.owner, currentOwner: input.owner, submissionMode: "agent-controlled" as const, simulationTarget: input.tba };
+    const call = { target: input.target, value: 0n, calldata: input.calldata, contractRequest: {} };
+    return this.walletDriver.buildExecutionEnvelope(wallet, call).contractRequest;
   }
   formatTradePost(trade: { tokenId: string; transactionHash: string; soldRaw: string; boughtRaw: string; soldSymbol: string; boughtSymbol: string }): string {
     return `CCFF00 Agent Trade\n\nNeon #${trade.tokenId} swapped ${trade.soldRaw} ${trade.soldSymbol}\nfor ${trade.boughtRaw} ${trade.boughtSymbol} on Robinhood Chain.\nYOUR NFT IS THE WALLET.\n${D.explorerUrl}/tx/${trade.transactionHash}`;
   }
 
   async getBalances(tokenId: bigint) {
-    const wallet = await resolveNeonWallet(this.client, tokenId);
+    const wallet = await this.resolveAccount(tokenId);
     return Promise.all(D.assets.map(async (asset) => ({ ...asset, raw: await this.client.readContract({ address: asset.address, abi: erc20Abi, functionName: "balanceOf", args: [wallet.canonicalTba] }) })));
   }
   async getAssets(tokenId: bigint) {
-    const wallet = await resolveNeonWallet(this.client, tokenId);
+    const wallet = await this.resolveAccount(tokenId);
     const [nativeRaw, balances, tradingEnabled] = await Promise.all([this.client.getBalance({ address: wallet.canonicalTba }), this.getBalances(tokenId), this.tradingEnabled()]);
     return { wallet, native: { symbol: "ETH", raw: nativeRaw, decimals: 18 }, balances, ccff00: { address: D.token, tradingEnabled, locked: !tradingEnabled } };
   }
   async getActivity(tokenId: bigint) {
-    const wallet = await resolveNeonWallet(this.client, tokenId);
+    const wallet = await this.resolveAccount(tokenId);
     const response = await this.fetcher(`${D.explorerUrl}/api/v2/addresses/${wallet.canonicalTba}/token-transfers?type=ERC-20`);
     if (!response.ok) throw new Error(`Blockscout activity unavailable (${response.status}).`);
     const body = await response.json() as { items?: unknown[]; next_page_params?: unknown };
@@ -60,7 +72,7 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
 
   async getQuote(input: { tokenId: string; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number }) {
     const tokenId = BigInt(input.tokenId);
-    const wallet = await resolveNeonWallet(this.client, tokenId);
+    const wallet = await this.resolveAccount(tokenId);
     if (!wallet.deployed) throw new Error("CCFF00 TBA is not activated; this adapter will not activate it automatically.");
     const sell = findCcff00Asset(input.sellToken);
     const buy = findCcff00Asset(input.buyToken);

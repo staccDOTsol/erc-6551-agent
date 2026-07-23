@@ -24,7 +24,7 @@ export function capabilityClientIdentity(remoteAddress: string | undefined, forw
   return isLoopback(remote) && forwarded !== undefined && isIP(forwarded) !== 0 ? forwarded : remote;
 }
 
-function capabilityRateLimit(maxRequests = 30, globalMaxRequests = 300, windowMs = 60_000, maxBuckets = 2_048): RequestHandler {
+export function capabilityRateLimit(maxRequests = 30, windowMs = 60_000, maxBuckets = 2_048, globalMaxRequests = 300): RequestHandler {
   const buckets = new Map<string, { startedAt: number; count: number }>();
   let global = { startedAt: Date.now(), count: 0 };
   return (request, response, next) => {

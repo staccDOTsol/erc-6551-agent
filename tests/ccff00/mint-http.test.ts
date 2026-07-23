@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { capabilityClientIdentity, registerCcff00MintHttp } from "../../src/http/ccff00-mint.js";
+import { capabilityClientIdentity, capabilityRateLimit, registerCcff00MintHttp } from "../../src/http/ccff00-mint.js";
 
 const servers: http.Server[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve())))); });
@@ -57,6 +57,23 @@ describe("CCFF00 mint website HTTP adapter", () => {
     const freshClient = await post(port, "/api/capabilities/ccff00/mint/prepare", "https://hoodstreet.capital", { parentWallet: "0x2222222222222222222222222222222222222222", quantity: "1" }, { "cf-connecting-ip": "198.51.100.99" });
     expect(freshClient.status).toBe(200);
     expect(mints.prepare).toHaveBeenCalledTimes(31);
+  });
+
+  it("keeps client identity state bounded by evicting the oldest bucket", async () => {
+    const app = express();
+    app.use(express.json());
+    app.post("/limited", capabilityRateLimit(30, 60_000, 3, 1_000), (_request, response) => response.status(200).json({ ok: true }));
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+    for (let index = 1; index <= 4; index += 1) {
+      expect((await post(port, "/limited", "https://hoodstreet.capital", {}, { "cf-connecting-ip": `198.51.100.${index}` })).status).toBe(200);
+    }
+    for (let requestNumber = 1; requestNumber <= 30; requestNumber += 1) {
+      expect((await post(port, "/limited", "https://hoodstreet.capital", {}, { "cf-connecting-ip": "198.51.100.1" })).status).toBe(200);
+    }
+    expect((await post(port, "/limited", "https://hoodstreet.capital", {}, { "cf-connecting-ip": "198.51.100.1" })).status).toBe(429);
   });
 
   it("uses forwarded identity only across the loopback proxy boundary", () => {

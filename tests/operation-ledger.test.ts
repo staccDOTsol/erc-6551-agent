@@ -38,4 +38,24 @@ describe("operation ledger", () => {
     store.update(record.id, { status: "submitted", transactionHash: hash });
     expect(store.get(hash)).toMatchObject({ id: record.id, status: "submitted", transactionHash: hash });
   });
+
+  it("recovers a signed transaction and deterministic hash after reopening the ledger", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hoodstreet-operation-recovery-"));
+    dirs.push(dir);
+    const path = join(dir, "state.sqlite");
+    const first = new SqliteOperationLedger(path);
+    first.create({ ...record, submissionMode: "agent-controlled" });
+    expect(first.transition(record.id, ["prepared"], "signed", {
+      nonce: "7",
+      serializedTransaction: "0x1234",
+      transactionHash: `0x${"ab".repeat(32)}`,
+    })).toBe(true);
+    const reopened = new SqliteOperationLedger(path);
+    expect(reopened.get(record.id)).toMatchObject({
+      status: "signed",
+      nonce: "7",
+      serializedTransaction: "0x1234",
+      transactionHash: `0x${"ab".repeat(32)}`,
+    });
+  });
 });

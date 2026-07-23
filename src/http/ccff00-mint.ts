@@ -15,16 +15,25 @@ function websiteOrigin(allowedOrigins: Set<string>): RequestHandler {
   };
 }
 
-function capabilityRateLimit(maxRequests = 30, windowMs = 60_000): RequestHandler {
+function capabilityRateLimit(maxRequests = 30, windowMs = 60_000, maxBuckets = 2_048): RequestHandler {
   const buckets = new Map<string, { startedAt: number; count: number }>();
+  let global = { startedAt: Date.now(), count: 0 };
   return (request, response, next) => {
     const key = request.get("cf-connecting-ip") || request.socket.remoteAddress || "unknown";
     const now = Date.now();
+    if (now - global.startedAt >= windowMs) global = { startedAt: now, count: 0 };
+    global.count += 1;
+
     const current = buckets.get(key);
     const bucket = !current || now - current.startedAt >= windowMs ? { startedAt: now, count: 0 } : current;
     bucket.count += 1;
+    if (!current && buckets.size >= maxBuckets) {
+      const oldest = buckets.keys().next().value as string | undefined;
+      if (oldest !== undefined) buckets.delete(oldest);
+    }
+    buckets.delete(key);
     buckets.set(key, bucket);
-    if (bucket.count > maxRequests) {
+    if (global.count > maxRequests || bucket.count > maxRequests) {
       response.status(429).json({ error: "Mint capability rate limit exceeded." });
       return;
     }

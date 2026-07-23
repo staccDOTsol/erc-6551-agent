@@ -144,6 +144,84 @@ describe("CCFF00 mint capability", () => {
       expect.objectContaining({ tokenId: "132", canonicalTba: tbas[1], deployed: false, activationRequired: true }),
     ]);
     expect(signTransaction).toHaveBeenCalledOnce();
-    expect(base.client.sendRawTransaction).toHaveBeenCalledWith({ serializedTransaction: serialized });
+    expect((base.client as any).sendRawTransaction).toHaveBeenCalledWith({ serializedTransaction: serialized });
+    expect((base.client as any).waitForTransactionReceipt).toHaveBeenCalledWith({ hash, confirmations: 1, timeout: 120_000 });
+  });
+
+  it("persists the deterministic signed hash before broadcast and preserves recoverable uncertainty", async () => {
+    const base = harness();
+    const serialized = "0x1234" as const;
+    const hash = keccak256(serialized);
+    const signTransaction = vi.fn().mockResolvedValue(serialized);
+    Object.assign(base.client, {
+      prepareTransactionRequest: vi.fn(async (request: unknown) => request),
+      sendRawTransaction: vi.fn().mockRejectedValue(new Error("RPC timed out after accepting bytes")),
+    });
+    const capability = new Ccff00MintCapability({
+      publicClient: base.client as never,
+      store: base.store as never,
+      confirmations: 3,
+      mode: "write",
+      account: { address: PARENT, signTransaction } as never,
+      coordinator: new SerializedWriteCoordinator(),
+    });
+    const prepared = await capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "agent-controlled" });
+    await capability.simulate(prepared.operationId);
+    await expect(capability.execute(prepared.operationId)).rejects.toThrow(/timed out/i);
+    expect(base.records.get(prepared.operationId)).toMatchObject({
+      status: "submission_unknown",
+      serializedTransaction: serialized,
+      transactionHash: hash,
+      nonce: "7",
+    });
+    vi.mocked((base.client as any).sendRawTransaction).mockResolvedValue(hash);
+    Object.assign(base.client, { getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")) });
+    const recovered = await capability.status(prepared.operationId);
+    expect(recovered.status).toBe("submitted");
+    expect((base.client as any).sendRawTransaction).toHaveBeenLastCalledWith({ serializedTransaction: serialized });
+  });
+
+  it("does not finalize reconciliation before the configured confirmation count", async () => {
+    const base = harness();
+    const hash = `0x${"ab".repeat(32)}` as const;
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" });
+    base.store.update(prepared.operationId, { status: "submitted", transactionHash: hash });
+    Object.assign(base.client, {
+      getTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", blockNumber: 100n, blockHash: `0x${"ef".repeat(32)}`, logs: [] }),
+      getBlockNumber: vi.fn().mockResolvedValue(100n),
+    });
+    const capability = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 3 });
+    const result = await capability.status(prepared.operationId);
+    expect(result.status).toBe("submitted");
+  });
+
+  it("recovers a crash after durable signing but before broadcast", async () => {
+    const base = harness();
+    const serialized = "0x1234" as const;
+    const hash = keccak256(serialized);
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "agent-controlled" });
+    base.store.update(prepared.operationId, { status: "signed", serializedTransaction: serialized, transactionHash: hash, nonce: "7" });
+    Object.assign(base.client, {
+      sendRawTransaction: vi.fn().mockResolvedValue(hash),
+      getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")),
+    });
+    const result = await base.capability.status(prepared.operationId);
+    expect(result.status).toBe("submitted");
+    expect((base.client as any).sendRawTransaction).toHaveBeenCalledWith({ serializedTransaction: serialized });
+  });
+
+  it("uses an authoritative confirmed receipt when signed-transaction rebroadcast says already known", async () => {
+    const base = harness();
+    const serialized = "0x1234" as const;
+    const hash = keccak256(serialized);
+    const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "agent-controlled" });
+    base.store.update(prepared.operationId, { status: "signed", serializedTransaction: serialized, transactionHash: hash, nonce: "7" });
+    Object.assign(base.client, {
+      sendRawTransaction: vi.fn().mockRejectedValue(new Error("already known")),
+      getTransactionReceipt: vi.fn().mockResolvedValue({ status: "reverted", blockNumber: 100n, blockHash: `0x${"ef".repeat(32)}`, logs: [] }),
+      getBlockNumber: vi.fn().mockResolvedValue(102n),
+    });
+    const result = await base.capability.status(prepared.operationId);
+    expect(result.status).toBe("reverted");
   });
 });

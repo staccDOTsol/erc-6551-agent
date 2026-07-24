@@ -10,7 +10,7 @@ A reusable **Model Context Protocol (MCP) agent** for ERC-6551 token-bound accou
 
 The repository name remains **`hempmillionaire/erc-6551-agent`**. This release focuses on clear attribution, Apache-2.0 licensing, and operator documentation—not a runtime redesign.
 
-> **Mainnet software.** Prefer readonly mode. Use a dedicated wallet with deliberately limited gas and assets for any write-mode work. Private keys stay in protected server-side environment variables and are never sent through MCP.
+> **Mainnet software. The official HoodStreet MCP uses noncustodial caller-owned signing and does not request or store caller private keys. Optional self-hosted server-signed mode should use a dedicated, deliberately limited wallet.
 
 ## Attribution
 

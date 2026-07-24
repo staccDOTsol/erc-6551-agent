@@ -1,3 +1,17 @@
+/*
+ * HoodStreet Agent
+ * Copyright 2026 hempmillionaire
+ *
+ * Built by hempmillionaire for HoodStreet
+ * https://hoodstreet.capital
+ *
+ * Official HoodStreet MCP:
+ * https://agent.hoodstreet.capital/mcp
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { getAddress, keccak256, type Address, type PublicClient } from "viem";
 import { ccff00NftAbi, ccff00TokenAbi, diamondLoupeAbi } from "./abis.js";
 import { CCFF00_DEPLOYMENT as D } from "./deployment.js";

@@ -1,3 +1,17 @@
+/*
+ * HoodStreet Agent
+ * Copyright 2026 hempmillionaire
+ *
+ * Built by hempmillionaire for HoodStreet
+ * https://hoodstreet.capital
+ *
+ * Official HoodStreet MCP:
+ * https://agent.hoodstreet.capital/mcp
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 export const stonkNftAbi = [
   { type: "function", name: "ownerOf", inputs: [{ type: "uint256" }], outputs: [{ type: "address" }], stateMutability: "view" },
   { type: "function", name: "tokenWallet", inputs: [{ type: "uint256" }], outputs: [{ type: "address" }], stateMutability: "view" },

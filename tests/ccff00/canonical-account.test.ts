@@ -1,3 +1,17 @@
+/*
+ * HoodStreet Agent
+ * Copyright 2026 hempmillionaire
+ *
+ * Built by hempmillionaire for HoodStreet
+ * https://hoodstreet.capital
+ *
+ * Official HoodStreet MCP:
+ * https://agent.hoodstreet.capital/mcp
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it } from "vitest";
 import { deriveStandardErc6551Account, standardAccountRuntime } from "../../src/core/erc6551.js";
 import { CCFF00_DEPLOYMENT as D } from "../../src/adapters/ccff00/deployment.js";

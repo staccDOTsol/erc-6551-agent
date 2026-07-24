@@ -1,4 +1,4 @@
-import { encodeFunctionData, type Account, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from "viem";
+import { encodeFunctionData, getAddress, type Account, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from "viem";
 import type { AgentConfig } from "../env.js";
 import { assertSignerOwnsNft, assertWriteMode } from "../security/authorization.js";
 import type { SqliteTradeLedger } from "../state/trade-ledger.js";
@@ -9,6 +9,21 @@ import { postTextToX } from "./x.js";
 import { erc20Abi } from "../core/erc20.js";
 import type { ExecutableTradeAdapter } from "../core/adapter.js";
 import { assertSafeQuoteRefresh } from "../core/trade-policy.js";
+import { EoaWalletDriver } from "../wallets/drivers/eoa.js";
+import { WalletExecutionPipeline } from "../execution/pipeline.js";
+import type { ControllerContext, ValidatedCapabilityCall, WalletDriver, WalletType } from "../wallets/types.js";
+
+type ExternalQuoteRequest = {
+  tokenId: string;
+  tba: Address;
+  controller?: Address;
+  canonicalTba?: Address;
+  walletType?: WalletType;
+  sellToken: Address;
+  buyToken: Address;
+  sellAmountRaw: string;
+  maxSlippageBps: number;
+};
 
 export class StonkTradeService {
   constructor(
@@ -59,10 +74,189 @@ export class StonkTradeService {
     return { quoteId, tokenId: tokenId.toString(), tba: wallet.canonicalTba, currentAllowanceRaw: currentAllowance.toString(), approvalSimulations: approvals, swap };
   }
 
+  private externalDriver(walletType: WalletType): WalletDriver {
+    if (walletType === "eoa") return new EoaWalletDriver(this.publicClient);
+    const driver = (this.adapter as ExecutableTradeAdapter & { walletDriver?: WalletDriver }).walletDriver;
+    if (this.adapter.id !== "ccff00" || !driver || driver.type !== "ccff00-erc6551") throw new Error("Caller-signed CCFF00 wallet execution is unavailable for this adapter.");
+    return driver;
+  }
+
+  private async prepareExternalStep(tradeId: string, initialRequest: ExternalQuoteRequest, initialValidated: ReturnType<ExecutableTradeAdapter["loadQuote"]>["validated"]) {
+    let request = initialRequest;
+    let validated = initialValidated;
+    const run = this.ledger.getExternalRun(tradeId);
+    const walletType = run.walletType;
+    const controller: ControllerContext = { address: getAddress(run.controller), mode: "external-signature" };
+    const driver = this.externalDriver(walletType);
+    const reference = walletType === "eoa"
+      ? { type: "eoa" as const, chainId: 4663, address: getAddress(run.walletAddress) }
+      : { type: "ccff00-erc6551" as const, chainId: 4663, tokenId: BigInt(request.tokenId) };
+    const wallet = await driver.resolve(reference, controller);
+    await driver.verifyAuthorization(wallet, controller);
+    if (wallet.address.toLowerCase() !== run.walletAddress.toLowerCase() || wallet.controller.toLowerCase() !== run.controller.toLowerCase()) throw new Error("Prepared trade wallet authorization changed.");
+
+    const currentAllowance = await this.allowance(request.sellToken, wallet.address);
+    const amounts = approvalPlan(currentAllowance, BigInt(request.sellAmountRaw));
+    const approvalAmount = amounts[0];
+    if (approvalAmount === undefined && Date.now() > validated.expiresAt - 10_000) {
+      const refreshedSummary = await this.adapter.getQuote({
+        tokenId: request.tokenId,
+        walletType,
+        sellToken: request.sellToken,
+        buyToken: request.buyToken,
+        sellAmountRaw: request.sellAmountRaw,
+        maxSlippageBps: request.maxSlippageBps,
+      });
+      const refreshed = this.adapter.loadQuote(refreshedSummary.quoteId);
+      assertSafeQuoteRefresh(validated, refreshed.validated);
+      request = refreshed.persisted.request as ExternalQuoteRequest;
+      validated = refreshed.validated;
+      this.ledger.updateExternalRunQuote(tradeId, refreshedSummary.quoteId);
+    }
+    const step = approvalAmount === 0n ? "approval-reset" : approvalAmount !== undefined ? "approval-exact" : "swap";
+    let call: ValidatedCapabilityCall;
+    if (approvalAmount !== undefined) {
+      const calldata = encodeApproval(this.diamond(), approvalAmount);
+      call = {
+        target: request.sellToken,
+        value: 0n,
+        calldata,
+        contractRequest: { address: request.sellToken, abi: erc20Abi, functionName: "approve", args: [this.diamond(), approvalAmount], account: controller.address },
+      };
+    } else {
+      const builder = (this.adapter as ExecutableTradeAdapter & { buildTradeCall?: (validatedQuote: typeof validated, account: Address) => ValidatedCapabilityCall }).buildTradeCall;
+      if (!builder) throw new Error("Caller-signed trade call construction is unavailable for this adapter.");
+      call = builder(validated, controller.address);
+    }
+    const pipeline = new WalletExecutionPipeline(this.publicClient);
+    const envelope = pipeline.prepare(driver, { capability: "trade", wallet, call, intent: { tradeId, step } });
+    const simulation = await pipeline.simulate(driver, envelope);
+    this.ledger.recordExternalStep({
+      tradeId,
+      step,
+      order: this.ledger.nextExternalStepOrder(tradeId),
+      from: envelope.from,
+      to: envelope.to,
+      value: envelope.value.toString(),
+      calldata: envelope.calldata,
+      estimatedGas: simulation.estimatedGas.toString(),
+    });
+    return {
+      tradeId,
+      status: "prepared",
+      step,
+      transaction: {
+        chainId: wallet.chainId,
+        from: envelope.from,
+        to: envelope.to,
+        value: envelope.value.toString(),
+        calldata: envelope.calldata,
+        estimatedGas: simulation.estimatedGas.toString(),
+      },
+    };
+  }
+
+  async prepareExternal(quoteId: string) {
+    if (this.adapter.id !== "ccff00") throw new Error("Caller-signed trade execution is currently limited to CCFF00.");
+    const loaded = this.adapter.loadQuote(quoteId);
+    const request = loaded.persisted.request as ExternalQuoteRequest;
+    const walletType = request.walletType ?? "ccff00-erc6551";
+    const controller = getAddress(request.controller ?? (walletType === "eoa" ? request.tba : (await this.adapter.resolveAccount(BigInt(request.tokenId))).owner));
+    const walletAddress = getAddress(request.tba);
+    if (walletType === "eoa" && controller.toLowerCase() !== walletAddress.toLowerCase()) throw new Error("Parent EOA quote controller does not match its execution address.");
+    if (walletType === "ccff00-erc6551" && request.canonicalTba && getAddress(request.canonicalTba).toLowerCase() !== walletAddress.toLowerCase()) throw new Error("CCFF00 quote does not target its canonical token-bound account.");
+    await this.assertTradeAllowed(request.sellToken, request.buyToken);
+    const [sellBefore, buyBefore] = await Promise.all([
+      this.balance(request.sellToken, walletAddress),
+      this.balance(request.buyToken, walletAddress),
+    ]);
+    if (sellBefore < BigInt(request.sellAmountRaw)) throw new Error("Trade wallet has insufficient source-token balance.");
+    this.ledger.createTrade({ id: quoteId, quoteId, tokenId: request.tokenId });
+    if (!this.ledger.claimExternalExecution(quoteId)) throw new Error("This quote has already been executed or is already in progress.");
+    this.ledger.createExternalRun({
+      tradeId: quoteId,
+      walletType,
+      walletAddress,
+      controller,
+      sellBefore: sellBefore.toString(),
+      buyBefore: buyBefore.toString(),
+      authorizedMinimumOutput: loaded.validated.minimumOutputRaw.toString(),
+      executedQuoteId: quoteId,
+    });
+    return this.prepareExternalStep(quoteId, request, loaded.validated);
+  }
+
+  async confirmExternal(input: { tradeId: string; transactionHash: Hash }) {
+    const pending = this.ledger.getPendingExternalStep(input.tradeId);
+    if (!pending) throw new Error("No caller-signed trade step is awaiting confirmation.");
+    if (pending.status === "submitted" && pending.transactionHash !== input.transactionHash) throw new Error("A different transaction hash is already attached to this step.");
+    const transaction = await this.publicClient.getTransaction({ hash: input.transactionHash });
+    if (!transaction ||
+        transaction.from.toLowerCase() !== pending.from.toLowerCase() ||
+        transaction.to?.toLowerCase() !== pending.to.toLowerCase() ||
+        transaction.input.toLowerCase() !== pending.calldata.toLowerCase() ||
+        transaction.value !== BigInt(pending.value)) throw new Error("Submitted transaction does not match the prepared caller-signed step.");
+
+    const run = this.ledger.getExternalRun(input.tradeId);
+    const loaded = this.adapter.loadQuote(run.executedQuoteId, 0);
+    const request = loaded.persisted.request as ExternalQuoteRequest;
+    const controller: ControllerContext = { address: getAddress(run.controller), mode: "external-signature" };
+    const driver = this.externalDriver(run.walletType);
+    const reference = run.walletType === "eoa"
+      ? { type: "eoa" as const, chainId: 4663, address: getAddress(run.walletAddress) }
+      : { type: "ccff00-erc6551" as const, chainId: 4663, tokenId: BigInt(request.tokenId) };
+    const wallet = await driver.resolve(reference, controller);
+    await driver.verifyAuthorization(wallet, controller);
+    if (wallet.address.toLowerCase() !== run.walletAddress.toLowerCase()) throw new Error("Canonical trade wallet changed before confirmation.");
+
+    if (pending.status === "prepared" && !this.ledger.markExternalStepSubmitted(input.tradeId, pending.order, input.transactionHash)) throw new Error("Caller-signed trade step was already claimed.");
+    const receipt = await this.publicClient.waitForTransactionReceipt({ hash: input.transactionHash, confirmations: this.config.confirmations, timeout: 120_000 });
+    if (receipt.status !== "success") throw new Error(`${pending.step} transaction reverted.`);
+
+    if (pending.step === "approval-reset" || pending.step === "approval-exact") {
+      const expected = pending.step === "approval-reset" ? 0n : BigInt(request.sellAmountRaw);
+      if (await this.allowance(request.sellToken, wallet.address) !== expected) throw new Error(`${pending.step} allowance verification failed.`);
+      if (!this.ledger.markExternalStepConfirmed(input.tradeId, pending.order, input.transactionHash)) throw new Error("Caller-signed approval step could not be confirmed.");
+      return this.prepareExternalStep(input.tradeId, request, loaded.validated);
+    }
+
+    const [sellAfter, buyAfter, residualAllowance] = await Promise.all([
+      this.balance(request.sellToken, wallet.address),
+      this.balance(request.buyToken, wallet.address),
+      this.allowance(request.sellToken, wallet.address),
+    ]);
+    const changes = verifyTradeBalanceChanges({
+      sellBefore: BigInt(run.sellBefore),
+      sellAfter,
+      buyBefore: BigInt(run.buyBefore),
+      buyAfter,
+      input: BigInt(request.sellAmountRaw),
+      minimumOutput: BigInt(run.authorizedMinimumOutput),
+      residualAllowance,
+    });
+    if (!this.ledger.markExternalStepConfirmed(input.tradeId, pending.order, input.transactionHash)) throw new Error("Caller-signed swap step could not be confirmed.");
+    const sold = this.adapter.findTradeAsset(request.sellToken);
+    const bought = this.adapter.findTradeAsset(request.buyToken);
+    const details = {
+      transactionHash: input.transactionHash,
+      authorizedQuoteId: this.ledger.getTrade(input.tradeId).quoteId,
+      executedQuoteId: run.executedQuoteId,
+      authorizedMinimumOutputRaw: run.authorizedMinimumOutput,
+      executedMinimumOutputRaw: loaded.validated.minimumOutputRaw.toString(),
+      soldRaw: changes.soldRaw.toString(),
+      boughtRaw: changes.boughtRaw.toString(),
+      soldSymbol: sold.symbol,
+      boughtSymbol: bought.symbol,
+    };
+    this.ledger.markBalanceVerified(input.tradeId, details);
+    return { tradeId: input.tradeId, status: "balance_verified", ...details, receiptBlockNumber: receipt.blockNumber.toString() };
+  }
+
   async execute(quoteId: string) {
     assertWriteMode(this.config.mode);
     if (!this.walletClient || !this.account) throw new Error("Write-mode signer is unavailable.");
     const initial = this.adapter.loadQuote(quoteId);
+    if (initial.persisted.request.walletType === "eoa") throw new Error("Parent EOA quotes must use the caller-signed prepare/confirm flow.");
     const tokenId = BigInt(initial.persisted.request.tokenId);
     const tradeId = quoteId;
     this.ledger.createTrade({ id: tradeId, quoteId, tokenId: tokenId.toString() });
@@ -212,7 +406,9 @@ export class StonkTradeService {
         trade = this.ledger.getTrade(trade.id);
       } catch { receipt = { status: "not_found_or_pending" }; }
     }
-    return { ...trade, steps, receipt };
+    const externalStep = trade.status === "external_executing" ? this.ledger.getPendingExternalStep(trade.id) : undefined;
+    const externalRun = trade.status === "external_executing" ? this.ledger.getExternalRun(trade.id) : undefined;
+    return { ...trade, steps, externalRun, externalStep, receipt };
   }
 
   async postToX(id: string) {

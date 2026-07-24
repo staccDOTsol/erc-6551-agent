@@ -12,6 +12,7 @@ const tokenId = z.string().regex(/^[1-9]\d*$/, "Token ID must be a positive digi
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const uuid = z.string().uuid();
 const quoteSchema = { tokenId, sellToken: address, buyToken: address, sellAmountRaw: z.string().regex(/^[1-9]\d*$/), maxSlippageBps: z.number().int().min(1).max(500) };
+const ccffQuoteSchema = { ...quoteSchema, walletType: z.enum(["eoa", "ccff00-erc6551"]).optional() };
 function guarded<T extends Record<string, unknown>>(handler: (input: T) => Promise<unknown>) {
   return async (input: T) => { try { return toolResult(await handler(input)); } catch (error) { return toolError(error); } };
 }
@@ -24,8 +25,10 @@ export function createMcpServer(context: McpContext): McpServer {
     server.registerTool("get_neon_assets", { description: "Read the Neon wallet's native and approved ERC-20 assets plus the live CCFF00 trading lock.", inputSchema: { tokenId } }, guarded(async ({ tokenId }) => adapter.getAssets(BigInt(tokenId))));
     server.registerTool("get_neon_balances", { description: "Read raw balances for CCFF00 and approved Robinhood stock tokens.", inputSchema: { tokenId } }, guarded(async ({ tokenId }) => ({ tokenId, tradingEnabled: await adapter.tradingEnabled(), balances: await adapter.getBalances(BigInt(tokenId)) })));
     server.registerTool("get_neon_activity", { description: "Read recent ERC-20 activity for the canonical Neon wallet through Blockscout.", inputSchema: { tokenId } }, guarded(async ({ tokenId }) => adapter.getActivity(BigInt(tokenId))));
-    server.registerTool("get_neon_trade_quote", { description: "Request a fully validated exact-input LI.FI/Fly quote. CCFF00 routes fail closed while trading is locked.", inputSchema: quoteSchema }, guarded(async (input) => adapter.getQuote(input)));
+    server.registerTool("get_neon_trade_quote", { description: "Request a fully validated exact-input LI.FI/Fly quote. CCFF00 routes fail closed while trading is locked.", inputSchema: ccffQuoteSchema }, guarded(async (input) => adapter.getQuote(input)));
     server.registerTool("simulate_neon_trade", { description: "Simulate exact approvals and swap execution through CCFF00 execute(..., operation=0).", inputSchema: { quoteId: uuid } }, guarded(async ({ quoteId }) => context.trades.simulate(quoteId)));
+    server.registerTool("prepare_neon_trade", { description: "Prepare and simulate the next caller-signed CCFF00 trade step without broadcasting. Returns one exact unsigned reset, approval, or swap transaction.", inputSchema: { quoteId: uuid } }, guarded(async ({ quoteId }) => context.trades.prepareExternal(quoteId)));
+    server.registerTool("confirm_neon_trade", { description: "Verify a locally broadcast caller-signed trade transaction and return the next unsigned step or final verified result.", inputSchema: { tradeId: uuid, transactionHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) } }, guarded(async ({ tradeId, transactionHash }) => context.trades.confirmExternal({ tradeId, transactionHash: transactionHash as `0x${string}` })));
     server.registerTool("execute_neon_trade", { description: "Execute a validated Neon trade in explicitly enabled write mode.", inputSchema: { quoteId: uuid } }, guarded(async ({ quoteId }) => context.trades.execute(quoteId)));
     server.registerTool("get_neon_trade_status", { description: "Read persisted Neon trade, receipt, verification, and X state.", inputSchema: { tradeIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ tradeIdOrHash }) => context.trades.status(tradeIdOrHash)));
     server.registerTool("post_neon_trade_to_x", { description: "Post the canonical CCFF00 Agent Trade message for a confirmed balance-verified trade.", inputSchema: { tradeIdOrHash: z.string().min(1).max(100) } }, guarded(async ({ tradeIdOrHash }) => context.trades.postToX(tradeIdOrHash)));

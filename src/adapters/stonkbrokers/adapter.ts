@@ -56,7 +56,8 @@ export class StonkBrokersAdapter implements ExecutableTradeAdapter {
     return { wallet, native: { symbol: "ETH", raw: nativeRaw, decimals: 18 }, fundedToken: getAddress(fundedToken), initialWalletGrant, stocks };
   }
 
-  async getQuote(input: { tokenId: string; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number }) {
+  async getQuote(input: { tokenId: string; walletType?: "eoa" | "ccff00-erc6551"; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number }) {
+    if (input.walletType) throw new Error("Wallet selection is currently supported only by the CCFF00 trade flow.");
     const tokenId = BigInt(input.tokenId);
     const wallet = await resolveBrokerWallet(this.client, tokenId);
     const sell = findStock(input.sellToken);

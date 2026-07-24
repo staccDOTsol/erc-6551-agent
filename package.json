@@ -1,10 +1,10 @@
 {
   "name": "erc-6551-agent",
   "version": "0.1.0",
-  "description": "Reusable MCP agent framework for ERC-6551 token-bound accounts, with StonkBrokers as the first adapter.",
+  "description": "HoodStreet Agent — reusable MCP agent for ERC-6551 token-bound accounts (CCFF00 and StonkBrokers adapters). Built by hempmillionaire for HoodStreet.",
   "type": "module",
   "private": false,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/hempmillionaire/erc-6551-agent.git"

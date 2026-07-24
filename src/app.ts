@@ -1,3 +1,17 @@
+/*
+ * HoodStreet Agent
+ * Copyright 2026 hempmillionaire
+ *
+ * Built by hempmillionaire for HoodStreet
+ * https://hoodstreet.capital
+ *
+ * Official HoodStreet MCP:
+ * https://agent.hoodstreet.capital/mcp
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { loadConfig, type AgentConfig } from "./env.js";
 import { createClients } from "./lib/client.js";
 import { SqliteTradeLedger } from "./state/trade-ledger.js";

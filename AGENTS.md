@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Scope
-This repository is a standalone reusable ERC-6551 MCP agent framework. Keep collection-specific behavior behind adapters; StonkBrokers is the first adapter.
+This repository is a standalone reusable ERC-6551 MCP agent framework. Keep collection-specific behavior behind adapters; StonkBrokers and CCFF00 are the public adapters.
 
 ## Safety invariants
 - Never expose arbitrary calldata, generic targets, signed-transaction broadcasting, private keys, or X credentials through MCP.

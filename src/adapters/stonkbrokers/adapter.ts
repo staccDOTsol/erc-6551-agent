@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getAddress, type Address } from "viem";
 import type { PublicClient } from "viem";
 import type { AgentConfig } from "../../env.js";
-import type { Erc6551CollectionAdapter } from "../../core/adapter.js";
+import type { ExecutableTradeAdapter } from "../../core/adapter.js";
 import type { SqliteTradeLedger } from "../../state/trade-ledger.js";
 import { parseRawAmount } from "../../security/amounts.js";
 import { erc20Abi, stonkNftAbi } from "./abis.js";
@@ -10,14 +10,18 @@ import { resolveBrokerWallet } from "./broker.js";
 import { STONKBROKERS_DEPLOYMENT as D } from "./deployment.js";
 import { findStock, verifyStonkBrokersDeployment, type VerifiedDeployment } from "./startup.js";
 import { validateLifiQuote, type LifiQuote, type ValidatedQuote } from "./swap-policy.js";
+import { outerExecuteRequest } from "../../services/outer-call.js";
+import { formatConfirmedTradePost } from "../../services/x.js";
 
 export interface PersistedQuote {
   request: { tokenId: string; tba: Address; sellToken: Address; buyToken: Address; sellAmountRaw: string; maxSlippageBps: number; quotedAt: number };
   raw: LifiQuote;
 }
 
-export class StonkBrokersAdapter implements Erc6551CollectionAdapter {
+export class StonkBrokersAdapter implements ExecutableTradeAdapter {
   readonly id = "stonkbrokers";
+  readonly lifiDiamond = D.lifiDiamond;
+  readonly accountExecution = "executeCall" as const;
   private verified?: VerifiedDeployment;
   constructor(readonly client: PublicClient, readonly config: AgentConfig, readonly ledger: SqliteTradeLedger, private readonly fetcher: typeof fetch = fetch) {}
 
@@ -30,6 +34,10 @@ export class StonkBrokersAdapter implements Erc6551CollectionAdapter {
     };
   }
   async resolveAccount(tokenId: bigint) { return resolveBrokerWallet(this.client, tokenId); }
+  findTradeAsset(address: string) { return findStock(address); }
+  async assertTradeAllowed(): Promise<void> {}
+  outerExecuteRequest(input: { tba: Address; owner: Address; target: Address; calldata: `0x${string}` }) { return outerExecuteRequest(input); }
+  formatTradePost = formatConfirmedTradePost;
 
   async getBalances(tokenId: bigint) {
     const wallet = await resolveBrokerWallet(this.client, tokenId);
@@ -48,7 +56,8 @@ export class StonkBrokersAdapter implements Erc6551CollectionAdapter {
     return { wallet, native: { symbol: "ETH", raw: nativeRaw, decimals: 18 }, fundedToken: getAddress(fundedToken), initialWalletGrant, stocks };
   }
 
-  async getQuote(input: { tokenId: string; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number }) {
+  async getQuote(input: { tokenId: string; walletType?: "eoa" | "ccff00-erc6551"; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number }) {
+    if (input.walletType) throw new Error("Wallet selection is currently supported only by the CCFF00 trade flow.");
     const tokenId = BigInt(input.tokenId);
     const wallet = await resolveBrokerWallet(this.client, tokenId);
     const sell = findStock(input.sellToken);

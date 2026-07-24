@@ -30,6 +30,40 @@ describe("persistent trade ledger", () => {
     expect(db.claimExecution("t1")).toBe(false);
   });
 
+  it("persists one exact caller-signed step and advances it atomically", () => {
+    const db = ledger();
+    db.createTrade({ id: "external-1", quoteId: "q-external", tokenId: "9751" });
+    expect(db.claimExternalExecution("external-1")).toBe(true);
+    expect(db.claimExternalExecution("external-1")).toBe(false);
+    db.createExternalRun({
+      tradeId: "external-1",
+      walletType: "eoa",
+      walletAddress: "0x1111111111111111111111111111111111111111",
+      controller: "0x1111111111111111111111111111111111111111",
+      sellBefore: "1000",
+      buyBefore: "100",
+      authorizedMinimumOutput: "900",
+      executedQuoteId: "q-external",
+    });
+    db.recordExternalStep({
+      tradeId: "external-1",
+      step: "approval-exact",
+      order: 1,
+      from: "0x1111111111111111111111111111111111111111",
+      to: "0x2222222222222222222222222222222222222222",
+      value: "0",
+      calldata: "0x1234",
+      estimatedGas: "50000",
+    });
+    expect(db.getPendingExternalStep("external-1")).toMatchObject({ status: "prepared", step: "approval-exact", order: 1, calldata: "0x1234" });
+    const hash = `0x${"44".repeat(32)}`;
+    expect(db.markExternalStepSubmitted("external-1", 1, hash)).toBe(true);
+    expect(db.markExternalStepSubmitted("external-1", 1, hash)).toBe(false);
+    expect(db.markExternalStepConfirmed("external-1", 1, hash)).toBe(true);
+    expect(db.getPendingExternalStep("external-1")).toBeUndefined();
+    expect(db.getExternalRun("external-1")).toMatchObject({ walletType: "eoa", executedQuoteId: "q-external" });
+  });
+
   it("looks up a submitted trade by hash and records a post-receipt verification failure", () => {
     const db = ledger();
     db.createTrade({ id: "t2", quoteId: "q2", tokenId: "4444" });

@@ -5,13 +5,22 @@ import { createApplication } from "./app.js";
 import { createMcpServer } from "./mcp/server.js";
 import { log } from "./lib/log.js";
 import { assertHttpSecurityConfig, httpSecurity } from "./security/http.js";
+import { registerCcff00MintHttp } from "./http/ccff00-mint.js";
 
 const application = await createApplication();
 assertHttpSecurityConfig(application.config);
-const app = createMcpExpressApp({ host: "127.0.0.1" });
+const app = createMcpExpressApp({
+  host: "127.0.0.1",
+  allowedHosts: [
+    "127.0.0.1",
+    "localhost",
+    "agent.hoodstreet.capital",
+  ],
+});
 app.use("/mcp", httpSecurity(application.config));
 app.use(express.json({ limit: "256kb" }));
-app.get("/health", (_req, res) => res.json({ ok: true, service: "erc-6551-agent", mode: application.config.mode, chainId: 4663 }));
+if (application.mints) registerCcff00MintHttp(app, application.mints, application.config.webOrigins, application.config.browserMintApiEnabled);
+app.get("/health", (_req, res) => res.json({ ok: true, service: "erc-6551-agent", adapter: application.adapter.id, mode: application.config.mode, chainId: 4663 }));
 app.post("/mcp", async (req, res) => {
   const server = createMcpServer(application);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
@@ -21,4 +30,4 @@ app.post("/mcp", async (req, res) => {
 });
 app.get("/mcp", (_req, res) => res.status(405).json({ error: "Use POST /mcp" }));
 app.delete("/mcp", (_req, res) => res.status(405).json({ error: "Stateless session deletion is not required" }));
-app.listen(application.config.port, "127.0.0.1", () => log("server_started", { port: application.config.port, mode: application.config.mode, chainId: 4663 }));
+app.listen(application.config.port, "127.0.0.1", () => log("server_started", { port: application.config.port, adapter: application.adapter.id, mode: application.config.mode, chainId: 4663 }));

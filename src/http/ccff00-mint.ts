@@ -12,10 +12,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isIP } from "node:net";
 import type { Express, RequestHandler } from "express";
 import { getAddress, isHash, type Hash } from "viem";
 import type { Ccff00MintCapability } from "../capabilities/ccff00/mint.js";
+import { trustedClientIdentity } from "../security/rate-limit.js";
 
 function websiteOrigin(allowedOrigins: Set<string>): RequestHandler {
   return (request, response, next) => {
@@ -30,12 +30,8 @@ function websiteOrigin(allowedOrigins: Set<string>): RequestHandler {
   };
 }
 
-const isLoopback = (address: string) => address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
-
 export function capabilityClientIdentity(remoteAddress: string | undefined, forwardedAddress: string | undefined): string {
-  const remote = remoteAddress || "unknown";
-  const forwarded = forwardedAddress?.trim();
-  return isLoopback(remote) && forwarded !== undefined && isIP(forwarded) !== 0 ? forwarded : remote;
+  return trustedClientIdentity(remoteAddress, forwardedAddress);
 }
 
 export function capabilityRateLimit(maxRequests = 30, windowMs = 60_000, maxBuckets = 2_048, globalMaxRequests = 300): RequestHandler {
@@ -69,6 +65,11 @@ export function capabilityRateLimit(maxRequests = 30, windowMs = 60_000, maxBuck
 }
 
 const route = "/api/capabilities/ccff00/mint";
+function operationAccessToken(body: unknown): string {
+  const token = String((body as { operationAccessToken?: unknown } | undefined)?.operationAccessToken ?? "");
+  if (token.length < 32 || token.length > 200) throw new Error("Valid operation access token is required.");
+  return token;
+}
 
 export function registerCcff00MintHttp(app: Express, mints: Ccff00MintCapability, allowedOrigins: Set<string>, enabled = false): void {
   if (!enabled) return;
@@ -93,11 +94,11 @@ export function registerCcff00MintHttp(app: Express, mints: Ccff00MintCapability
     return mints.prepare({ parentWallet, quantity: BigInt(raw), submissionMode: "external-signature" });
   }));
 
-  app.post(`${route}/:operationId/simulate`, origin, rateLimit, guarded(async (request) => mints.simulate(String(request.params.operationId))));
+  app.post(`${route}/:operationId/simulate`, origin, rateLimit, guarded(async (request) => mints.simulate(String(request.params.operationId), operationAccessToken(request.body))));
 
   app.post(`${route}/:operationId/confirm`, origin, rateLimit, guarded(async (request) => {
     const transactionHash = String(request.body?.transactionHash ?? "");
     if (!isHash(transactionHash)) throw new Error("Valid transaction hash is required.");
-    return mints.confirmExternal({ operationId: String(request.params.operationId), transactionHash: transactionHash as Hash });
+    return mints.confirmExternal({ operationId: String(request.params.operationId), transactionHash: transactionHash as Hash, operationAccessToken: operationAccessToken(request.body) });
   }));
 }

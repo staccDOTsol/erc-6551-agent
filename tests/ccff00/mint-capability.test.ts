@@ -74,6 +74,16 @@ describe("CCFF00 mint capability", () => {
     expect(store.create).toHaveBeenCalledOnce();
   });
 
+  it("requires the separate operation access token for private lifecycle calls", async () => {
+    const { capability, records } = harness();
+    const prepared = await capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" });
+    expect(prepared.operationAccessToken).toMatch(/^[A-Za-z0-9_-]{32,}$/);
+    expect(records.get(prepared.operationId).operationAccessHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(records.get(prepared.operationId))).not.toContain(prepared.operationAccessToken);
+    await expect(capability.simulate(prepared.operationId, "wrong-token")).rejects.toThrow(/operation access denied/i);
+    await expect(capability.simulate(prepared.operationId, prepared.operationAccessToken)).resolves.toMatchObject({ status: "simulated" });
+  });
+
   it("rejects a closed sale before persisting an operation", async () => {
     const { capability, store } = harness({ publicSaleOpen: false });
     await expect(capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" })).rejects.toThrow(/sale is not open/i);
@@ -90,7 +100,7 @@ describe("CCFF00 mint capability", () => {
   it("simulates the persisted exact transaction and applies the existing gas policy", async () => {
     const { capability, client } = harness();
     const prepared = await capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" });
-    const simulated = await capability.simulate(prepared.operationId);
+    const simulated = await capability.simulate(prepared.operationId, prepared.operationAccessToken);
     expect(simulated).toMatchObject({ operationId: prepared.operationId, status: "simulated", estimatedGas: "110684", recommendedGas: "180000" });
     expect(client.simulateContract).toHaveBeenCalledOnce();
   });
@@ -98,9 +108,9 @@ describe("CCFF00 mint capability", () => {
   it("will not reopen an executing operation through simulation", async () => {
     const base = harness();
     const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "agent-controlled" });
-    await base.capability.simulate(prepared.operationId);
+    await base.capability.simulate(prepared.operationId, prepared.operationAccessToken);
     expect(base.store.claim(prepared.operationId)).toBe(true);
-    await expect(base.capability.simulate(prepared.operationId)).rejects.toThrow(/current state/i);
+    await expect(base.capability.simulate(prepared.operationId, prepared.operationAccessToken)).rejects.toThrow(/current state/i);
     expect(base.records.get(prepared.operationId).status).toBe("executing");
   });
 
@@ -109,7 +119,7 @@ describe("CCFF00 mint capability", () => {
     const hash = `0x${"cd".repeat(32)}` as const;
     Object.assign(base.client, { getTransaction: vi.fn().mockResolvedValue({ from: PARENT, to: D.token, input: "0x1234", value: 0n }) });
     const prepared = await base.capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "external-signature" });
-    await expect(base.capability.confirmExternal({ operationId: prepared.operationId, transactionHash: hash })).rejects.toThrow(/does not match/i);
+    await expect(base.capability.confirmExternal({ operationId: prepared.operationId, transactionHash: hash, operationAccessToken: prepared.operationAccessToken })).rejects.toThrow(/does not match/i);
     expect(base.store.claim).not.toHaveBeenCalled();
   });
 
@@ -150,8 +160,8 @@ describe("CCFF00 mint capability", () => {
       resolveNeon: vi.fn(async (_client, tokenId) => ({ tokenId, owner: PARENT, canonicalTba: tbas[Number(tokenId - 131n)], nftTba: tbas[Number(tokenId - 131n)], registryTba: tbas[Number(tokenId - 131n)], deployed: false, codeBytes: 0, activationRequired: true })),
     });
     const prepared = await capability.prepare({ parentWallet: PARENT, quantity: 2n, submissionMode: "agent-controlled" });
-    await capability.simulate(prepared.operationId);
-    const result = await capability.execute(prepared.operationId);
+    await capability.simulate(prepared.operationId, prepared.operationAccessToken);
+    const result = await capability.execute(prepared.operationId, prepared.operationAccessToken);
     expect(result).toMatchObject({ status: "verified", parentWallet: PARENT, transactionHash: hash, tokenIds: ["131", "132"] });
     expect(result.neons).toEqual([
       expect.objectContaining({ tokenId: "131", canonicalTba: tbas[0], deployed: false, activationRequired: true }),
@@ -180,8 +190,8 @@ describe("CCFF00 mint capability", () => {
       coordinator: new SerializedWriteCoordinator(),
     });
     const prepared = await capability.prepare({ parentWallet: PARENT, quantity: 1n, submissionMode: "agent-controlled" });
-    await capability.simulate(prepared.operationId);
-    await expect(capability.execute(prepared.operationId)).rejects.toThrow(/timed out/i);
+    await capability.simulate(prepared.operationId, prepared.operationAccessToken);
+    await expect(capability.execute(prepared.operationId, prepared.operationAccessToken)).rejects.toThrow(/timed out/i);
     expect(base.records.get(prepared.operationId)).toMatchObject({
       status: "submission_unknown",
       serializedTransaction: serialized,
@@ -190,7 +200,7 @@ describe("CCFF00 mint capability", () => {
     });
     vi.mocked((base.client as any).sendRawTransaction).mockResolvedValue(hash);
     Object.assign(base.client, { getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")) });
-    const recovered = await capability.recover(prepared.operationId);
+    const recovered = await capability.recover(prepared.operationId, prepared.operationAccessToken);
     expect(recovered.status).toBe("submitted");
     expect((base.client as any).sendRawTransaction).toHaveBeenLastCalledWith({ serializedTransaction: serialized });
   });
@@ -205,7 +215,7 @@ describe("CCFF00 mint capability", () => {
       getBlockNumber: vi.fn().mockResolvedValue(100n),
     });
     const capability = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 3 });
-    const result = await capability.status(prepared.operationId);
+    const result = await capability.status(prepared.operationId, prepared.operationAccessToken);
     expect(result.status).toBe("submitted");
   });
 
@@ -220,7 +230,7 @@ describe("CCFF00 mint capability", () => {
       getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")),
     });
     const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
-    const result = await writable.recover(prepared.operationId);
+    const result = await writable.recover(prepared.operationId, prepared.operationAccessToken);
     expect(result.status).toBe("submitted");
     expect((base.client as any).sendRawTransaction).toHaveBeenCalledWith({ serializedTransaction: serialized });
   });
@@ -237,7 +247,7 @@ describe("CCFF00 mint capability", () => {
       getBlockNumber: vi.fn().mockResolvedValue(102n),
     });
     const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
-    const result = await writable.recover(prepared.operationId);
+    const result = await writable.recover(prepared.operationId, prepared.operationAccessToken);
     expect(result.status).toBe("reverted");
   });
 
@@ -251,9 +261,9 @@ describe("CCFF00 mint capability", () => {
     Object.assign(base.client, { sendRawTransaction, getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")) });
     const readonly = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "readonly" });
     const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
-    const readonlyResult = await readonly.status(prepared.operationId);
-    const writableResult = await writable.status(prepared.operationId);
-    await expect(readonly.recover(prepared.operationId)).rejects.toThrow(/disabled in read-only mode/i);
+    const readonlyResult = await readonly.status(prepared.operationId, prepared.operationAccessToken);
+    const writableResult = await writable.status(prepared.operationId, prepared.operationAccessToken);
+    await expect(readonly.recover(prepared.operationId, prepared.operationAccessToken)).rejects.toThrow(/disabled in read-only mode/i);
     expect(sendRawTransaction).not.toHaveBeenCalled();
     expect(readonlyResult).not.toHaveProperty("serializedTransaction");
     expect(writableResult).not.toHaveProperty("serializedTransaction");
@@ -268,7 +278,7 @@ describe("CCFF00 mint capability", () => {
     const sendRawTransaction = vi.fn();
     Object.assign(base.client, { sendRawTransaction, getTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt not found")) });
     const writable = new Ccff00MintCapability({ publicClient: base.client as never, store: base.store as never, confirmations: 1, mode: "write" });
-    const result = await writable.recover(prepared.operationId);
+    const result = await writable.recover(prepared.operationId, prepared.operationAccessToken);
     expect(sendRawTransaction).not.toHaveBeenCalled();
     expect(result).toMatchObject({ status: "reconciliation_required" });
     expect(result).not.toHaveProperty("serializedTransaction");
@@ -289,7 +299,7 @@ describe("CCFF00 mint capability", () => {
       getTransactionReceipt: vi.fn().mockResolvedValue({ status: "reverted", blockNumber: 100n, blockHash: `0x${"22".repeat(32)}`, logs: [] }),
       getBlockNumber: vi.fn().mockResolvedValue(102n),
     });
-    const result = await base.capability.status(prepared.operationId);
+    const result = await base.capability.status(prepared.operationId, prepared.operationAccessToken);
     expect(result).toMatchObject({ status: "reverted", receiptBlockNumber: "100", receiptBlockHash: `0x${"22".repeat(32)}` });
     expect(result).not.toHaveProperty("result");
   });
@@ -328,10 +338,10 @@ describe("CCFF00 mint capability", () => {
       confirmations: 3,
       resolveNeon: vi.fn(async () => ({ tokenId, owner: PARENT, canonicalTba: tba, nftTba: tba, registryTba: tba, deployed: false, codeBytes: 0, activationRequired: true })),
     });
-    const missing = await capability.status(prepared.operationId);
+    const missing = await capability.status(prepared.operationId, prepared.operationAccessToken);
     expect(missing.status).toBe("reconciliation_required");
     expect(missing).not.toHaveProperty("result");
-    const recovered = await capability.status(prepared.operationId);
+    const recovered = await capability.status(prepared.operationId, prepared.operationAccessToken);
     expect(recovered).toMatchObject({ status: "verified", receiptBlockNumber: "100", receiptBlockHash: blockHash, result: { tokenIds: ["131"] } });
   });
 
@@ -347,10 +357,10 @@ describe("CCFF00 mint capability", () => {
         .mockResolvedValue({ status: "reverted", blockNumber: 100n, blockHash, logs: [] }),
       getBlockNumber: vi.fn().mockResolvedValue(102n),
     });
-    const missing = await base.capability.status(prepared.operationId);
+    const missing = await base.capability.status(prepared.operationId, prepared.operationAccessToken);
     expect(missing.status).toBe("reconciliation_required");
     expect(missing).not.toHaveProperty("result");
-    const recovered = await base.capability.status(prepared.operationId);
+    const recovered = await base.capability.status(prepared.operationId, prepared.operationAccessToken);
     expect(recovered).toMatchObject({ status: "reverted", receiptBlockNumber: "100", receiptBlockHash: blockHash });
     expect(recovered).not.toHaveProperty("result");
   });

@@ -66,6 +66,17 @@ describe("CCFF00 mint website HTTP adapter", () => {
     expect(mints.prepare).toHaveBeenCalledWith({ parentWallet: "0x2222222222222222222222222222222222222222", quantity: 2n, submissionMode: "external-signature" });
   });
 
+  it("requires and delegates the operation access token for private lifecycle routes", async () => {
+    const mints = { prepare: vi.fn(), simulate: vi.fn().mockResolvedValue({ status: "simulated" }), confirmExternal: vi.fn().mockResolvedValue({ status: "verified" }) };
+    const port = await appWith(mints);
+    const operationId = "11111111-1111-4111-8111-111111111111";
+    const operationAccessToken = "operation-access-token-with-at-least-32-characters";
+    expect((await post(port, `/api/capabilities/ccff00/mint/${operationId}/simulate`, "https://hoodstreet.capital", { operationAccessToken })).status).toBe(200);
+    expect((await post(port, `/api/capabilities/ccff00/mint/${operationId}/confirm`, "https://hoodstreet.capital", { operationAccessToken, transactionHash: `0x${"11".repeat(32)}` })).status).toBe(200);
+    expect(mints.simulate).toHaveBeenCalledWith(operationId, operationAccessToken);
+    expect(mints.confirmExternal).toHaveBeenCalledWith({ operationId, operationAccessToken, transactionHash: `0x${"11".repeat(32)}` });
+  });
+
   it("rate limits spoofable public-origin traffic before unbounded operation creation", async () => {
     const mints = { prepare: vi.fn().mockResolvedValue({ operationId: "op" }), simulate: vi.fn(), confirmExternal: vi.fn() };
     const port = await appWith(mints);

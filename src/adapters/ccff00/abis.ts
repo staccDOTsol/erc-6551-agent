@@ -17,6 +17,7 @@ export { registryAbi, lifiSwapAbi, diamondLoupeAbi, feeForwarderAbi, flyDexAggre
 
 export const ccff00NftAbi = [
   { type: "function", name: "ownerOf", inputs: [{ type: "uint256" }], outputs: [{ type: "address" }], stateMutability: "view" },
+  { type: "function", name: "balanceOf", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }], stateMutability: "view" },
   { type: "function", name: "getTokenBoundAccount", inputs: [{ type: "uint256" }], outputs: [{ type: "address" }], stateMutability: "view" },
   { type: "function", name: "erc6551Registry", inputs: [], outputs: [{ type: "address" }], stateMutability: "view" },
   { type: "function", name: "erc6551Implementation", inputs: [], outputs: [{ type: "address" }], stateMutability: "view" },

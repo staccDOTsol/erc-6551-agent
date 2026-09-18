@@ -28,8 +28,9 @@ const TBA = "0x2222222222222222222222222222222222222222";
 const SELL = D.assets[1].address;
 const BUY = D.assets[2].address;
 const AMOUNT = 1000n;
+const ACCESS = "caller-signed-operation-access-token-0001";
 
-function harness(walletType: "eoa" | "ccff00-erc6551") {
+function harness(walletType: "eoa" | "ccff00-erc6551", nearExpiry = false) {
   const state: {
     allowance: bigint;
     sell: bigint;
@@ -66,7 +67,7 @@ function harness(walletType: "eoa" | "ccff00-erc6551") {
     estimatedOutputRaw: 950n,
     outerSelector: "0x12345678",
     routeFingerprint: "route",
-    expiresAt: Date.now() + 60_000,
+    expiresAt: Date.now() + (nearExpiry ? 1_000 : 60_000),
   } as const;
   const persisted = {
     request: {
@@ -88,31 +89,56 @@ function harness(walletType: "eoa" | "ccff00-erc6551") {
     accountExecution: "execute",
     walletDriver,
     loadQuote: vi.fn(() => ({ persisted, validated })),
+    getQuote: vi.fn().mockResolvedValue({ quoteId: "refreshed-quote" }),
+    assertQuoteAccess: vi.fn((_quoteId: string, token: string) => { if (token !== ACCESS) throw new Error("Operation access denied."); }),
     buildTradeCall: vi.fn(() => ({
       target: D.lifiDiamond,
       value: 0n,
       calldata: validated.calldata,
       contractRequest: { address: D.lifiDiamond, abi: [], functionName: "swap", args: [], account: OWNER },
     })),
+    assertTradeWalletEligible: vi.fn().mockResolvedValue(undefined),
     assertTradeAllowed: vi.fn().mockResolvedValue(undefined),
     findTradeAsset: vi.fn((address: string) => ({ symbol: address.toLowerCase() === SELL.toLowerCase() ? "AAPL" : "AMZN", address, decimals: 18 })),
   };
   const ledger = new SqliteTradeLedger(join(mkdtempSync(join(tmpdir(), "caller-signed-trade-")), "state.sqlite"));
   const service = new StonkTradeService(adapter as never, { confirmations: 2 } as never, ledger, {} as never, publicClient as never);
-  return { service, state, ledger, publicClient };
+  return { service, state, ledger, publicClient, adapter };
 }
 
 describe("caller-signed CCFF00 trades", () => {
+  it("simulates a parent quote as a direct EOA transaction", async () => {
+    const { service, publicClient } = harness("eoa");
+    const result = await service.simulate("quote-eoa-simulation", ACCESS);
+    expect(result).toMatchObject({ walletType: "eoa", walletAddress: OWNER });
+    expect(publicClient.simulateContract).toHaveBeenCalledWith(expect.objectContaining({ address: SELL, account: OWNER }));
+    expect(publicClient.simulateContract).not.toHaveBeenCalledWith(expect.objectContaining({ address: TBA }));
+  });
+
+  it("requires the operation access token before preparing a private trade", async () => {
+    const { service, ledger } = harness("eoa");
+    await expect(service.prepareExternal("quote-private", "wrong-token")).rejects.toThrow(/operation access denied/i);
+    expect(() => ledger.getTrade("quote-private")).toThrow(/not found/i);
+    await expect(service.prepareExternal("quote-private", ACCESS)).resolves.toMatchObject({ status: "prepared" });
+  });
+
+  it("refreshes a parent quote against the persisted parent instead of the originally selected Square", async () => {
+    const { service, state, adapter } = harness("eoa", true);
+    state.allowance = AMOUNT;
+    await expect(service.prepareExternal("quote-parent-refresh", ACCESS)).resolves.toMatchObject({ step: "swap", transaction: { from: OWNER } });
+    expect(adapter.getQuote).toHaveBeenCalledWith(expect.objectContaining({ walletType: "eoa", parentAddress: OWNER, canonicalTba: TBA }));
+  });
+
   it("returns a direct unsigned approval for a parent EOA", async () => {
     const { service } = harness("eoa");
-    const prepared = await service.prepareExternal("quote-eoa");
+    const prepared = await service.prepareExternal("quote-eoa", ACCESS);
     expect(prepared).toMatchObject({ tradeId: "quote-eoa", status: "prepared", step: "approval-exact" });
     expect(prepared.transaction).toMatchObject({ chainId: D.chainId, from: OWNER, to: SELL, value: "0", estimatedGas: "50000" });
   });
 
   it("returns the canonical outer execute transaction for a CCFF00 wallet", async () => {
     const { service } = harness("ccff00-erc6551");
-    const prepared = await service.prepareExternal("quote-tba");
+    const prepared = await service.prepareExternal("quote-tba", ACCESS);
     expect(prepared.transaction).toMatchObject({ chainId: D.chainId, from: OWNER, to: TBA, value: "0" });
     const decoded = decodeFunctionData({ abi: ccff00AccountAbi, data: prepared.transaction.calldata });
     expect(decoded).toMatchObject({ functionName: "execute" });
@@ -121,17 +147,17 @@ describe("caller-signed CCFF00 trades", () => {
 
   it("verifies each submitted transaction and advances from approval to swap", async () => {
     const { service, state, ledger } = harness("eoa");
-    const approval = await service.prepareExternal("quote-sequence");
+    const approval = await service.prepareExternal("quote-sequence", ACCESS);
     state.transaction = { from: approval.transaction.from, to: approval.transaction.to, input: approval.transaction.calldata, value: 0n };
     state.allowance = AMOUNT;
-    const swap = await service.confirmExternal({ tradeId: approval.tradeId, transactionHash: `0x${"aa".repeat(32)}` });
+    const swap = await service.confirmExternal({ tradeId: approval.tradeId, transactionHash: `0x${"aa".repeat(32)}`, operationAccessToken: ACCESS });
     expect(swap).toMatchObject({ status: "prepared", step: "swap", transaction: { from: OWNER, to: D.lifiDiamond } });
     const swapTransaction = (swap as Awaited<ReturnType<typeof service.prepareExternal>>).transaction;
     state.transaction = { from: swapTransaction.from, to: swapTransaction.to, input: swapTransaction.calldata, value: 0n };
     state.allowance = 0n;
     state.sell = 1000n;
     state.buy = 1050n;
-    const verified = await service.confirmExternal({ tradeId: approval.tradeId, transactionHash: `0x${"bb".repeat(32)}` });
+    const verified = await service.confirmExternal({ tradeId: approval.tradeId, transactionHash: `0x${"bb".repeat(32)}`, operationAccessToken: ACCESS });
     expect(verified).toMatchObject({ status: "balance_verified", soldRaw: "1000", boughtRaw: "950" });
     expect(ledger.getTrade(approval.tradeId).status).toBe("balance_verified");
   });
@@ -139,20 +165,30 @@ describe("caller-signed CCFF00 trades", () => {
   it("returns reset then exact approval when a different allowance exists", async () => {
     const { service, state } = harness("eoa");
     state.allowance = 500n;
-    const reset = await service.prepareExternal("quote-reset");
+    const reset = await service.prepareExternal("quote-reset", ACCESS);
     expect(reset.step).toBe("approval-reset");
     state.transaction = { from: reset.transaction.from, to: reset.transaction.to, input: reset.transaction.calldata, value: 0n };
     state.allowance = 0n;
-    const approval = await service.confirmExternal({ tradeId: reset.tradeId, transactionHash: `0x${"cc".repeat(32)}` });
+    const approval = await service.confirmExternal({ tradeId: reset.tradeId, transactionHash: `0x${"cc".repeat(32)}`, operationAccessToken: ACCESS });
     expect(approval).toMatchObject({ status: "prepared", step: "approval-exact" });
+  });
+
+  it("reconciles an already-broadcast parent step before denying the next step after membership loss", async () => {
+    const { service, state, ledger, adapter } = harness("eoa");
+    const approval = await service.prepareExternal("quote-membership-loss", ACCESS);
+    state.transaction = { from: approval.transaction.from, to: approval.transaction.to, input: approval.transaction.calldata, value: 0n };
+    state.allowance = AMOUNT;
+    adapter.assertTradeWalletEligible.mockRejectedValueOnce(new Error("Parent wallet must currently own at least one CCFF00 Square."));
+    await expect(service.confirmExternal({ tradeId: approval.tradeId, transactionHash: `0x${"fa".repeat(32)}`, operationAccessToken: ACCESS })).rejects.toThrow(/at least one CCFF00 Square/i);
+    expect(ledger.getPendingExternalStep(approval.tradeId)).toBeUndefined();
   });
 
   it("advances canonical TBA approval to an outer execute swap", async () => {
     const { service, state } = harness("ccff00-erc6551");
-    const approval = await service.prepareExternal("quote-tba-sequence");
+    const approval = await service.prepareExternal("quote-tba-sequence", ACCESS);
     state.transaction = { from: approval.transaction.from, to: approval.transaction.to, input: approval.transaction.calldata, value: 0n };
     state.allowance = AMOUNT;
-    const swap = await service.confirmExternal({ tradeId: approval.tradeId, transactionHash: `0x${"ee".repeat(32)}` });
+    const swap = await service.confirmExternal({ tradeId: approval.tradeId, transactionHash: `0x${"ee".repeat(32)}`, operationAccessToken: ACCESS });
     const transaction = (swap as Awaited<ReturnType<typeof service.prepareExternal>>).transaction;
     expect(transaction).toMatchObject({ from: OWNER, to: TBA, value: "0" });
     const decoded = decodeFunctionData({ abi: ccff00AccountAbi, data: transaction.calldata });
@@ -161,10 +197,10 @@ describe("caller-signed CCFF00 trades", () => {
 
   it("rejects a hash whose transaction differs from the prepared step", async () => {
     const { service, state, ledger } = harness("eoa");
-    const prepared = await service.prepareExternal("quote-mismatch");
-    expect(await service.status(prepared.tradeId)).toMatchObject({ externalStep: { step: "approval-exact", status: "prepared" } });
+    const prepared = await service.prepareExternal("quote-mismatch", ACCESS);
+    expect(await service.status(prepared.tradeId, ACCESS)).toMatchObject({ externalStep: { step: "approval-exact", status: "prepared" } });
     state.transaction = { from: prepared.transaction.from, to: BUY, input: prepared.transaction.calldata, value: 0n };
-    await expect(service.confirmExternal({ tradeId: prepared.tradeId, transactionHash: `0x${"dd".repeat(32)}` })).rejects.toThrow(/does not match/i);
+    await expect(service.confirmExternal({ tradeId: prepared.tradeId, transactionHash: `0x${"dd".repeat(32)}`, operationAccessToken: ACCESS })).rejects.toThrow(/does not match/i);
     expect(ledger.getPendingExternalStep(prepared.tradeId)).toMatchObject({ status: "prepared", transactionHash: undefined });
   });
 });

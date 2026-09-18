@@ -46,9 +46,9 @@ Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. O
 | Tool | Purpose |
 |---|---|
 | `get_neon_wallet` | Resolve and independently verify the canonical ERC-6551 wallet |
-| `get_neon_assets` | Read native/ERC-20 assets and the live trading lock |
-| `get_neon_balances` | Read raw CCFF00 and approved stock-token balances |
-| `get_neon_activity` | Recent ERC-20 activity for the canonical Neon wallet |
+| `get_neon_assets` | Read native/ERC-20 assets for the selected parent or canonical Square wallet |
+| `get_neon_balances` | Read raw balances for the selected parent or canonical Square wallet |
+| `get_neon_activity` | Recent ERC-20 activity for the selected parent or canonical Square wallet |
 | `get_neon_trade_quote` | Fully validated exact-input LI.FI/Fly quote |
 | `simulate_neon_trade` | Simulate exact approvals and swap via `execute(..., 0)` |
 | `prepare_neon_trade` | **Caller-signed:** prepare/simulate the next unsigned step |
@@ -79,8 +79,8 @@ Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. O
 
 The public HoodStreet agent runs in **`AGENT_MODE=readonly`** without a server private key. For Neon trades:
 
-1. Request a quote (`get_neon_trade_quote`), optionally selecting wallet type `eoa` or `ccff00-erc6551`.
-2. Call `prepare_neon_trade` with the quote ID. The service returns **exactly one** unsigned transaction:
+1. Request a quote (`get_neon_trade_quote`), optionally selecting wallet type `eoa` or `ccff00-erc6551`. The response includes a separate operation-access token; store it privately with the quote ID.
+2. Call private quote/trade lifecycle tools with both the quote/trade ID and its operation-access token. `prepare_neon_trade` returns **exactly one** unsigned transaction:
    - allowance **reset** (if required),
    - exact **approval** (if required), or
    - **swap**.
@@ -88,6 +88,8 @@ The public HoodStreet agent runs in **`AGENT_MODE=readonly`** without a server p
 4. Submit the hash to `confirm_neon_trade`. The service checks mined `from` / `to` / `input` / `value`, waits for a successful receipt, verifies effects, persists progress, and returns the next unsigned step or the final verified result.
 
 The agent never asks for the caller’s private key and never broadcasts caller-signed trades on the caller’s behalf.
+
+The operation-access token isolates private service records; it is not wallet authorization and cannot sign or spend. Parent mode is rechecked against the parent wallet's current owner-wide CCFF00 balance before new holder-gated steps. Parent/Square asset, balance, and activity tools accept the same wallet-type selection and default to the canonical Square wallet for compatibility.
 
 ## Architecture
 

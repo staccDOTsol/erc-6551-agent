@@ -10,7 +10,7 @@
     "url": "https://github.com/hempmillionaire/erc-6551-agent.git"
   },
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -22,8 +22,8 @@
     "verify:live": "tsx scripts/verify-live.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
-    "express": "5.1.0",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "express": "5.2.1",
     "viem": "2.55.1",
     "zod": "3.25.76"
   },
@@ -32,9 +32,15 @@
     "@types/node": "22.15.30",
     "tsx": "4.20.6",
     "typescript": "5.9.3",
-    "vitest": "^3.2.7"
+    "vitest": "5.0.1"
   },
   "overrides": {
-    "@hono/node-server": "2.0.11"
+    "@hono/node-server": "2.0.11",
+    "fast-uri": "3.1.8",
+    "hono": "4.13.8",
+    "ip-address": "10.7.2",
+    "nanoid": "3.3.19",
+    "postcss": "8.5.28",
+    "qs": "6.16.0"
   }
 }

@@ -32,6 +32,40 @@ describe("CCFF00 adapter surface and lock", () => {
     await client.close(); await server.close();
   });
 
+  it("passes explicit wallet mode to reads and operation access to trade lifecycle tools", async () => {
+    const adapter = {
+      id: "ccff00",
+      getAssets: vi.fn().mockResolvedValue({}),
+      getBalances: vi.fn().mockResolvedValue([]),
+      getActivity: vi.fn().mockResolvedValue({ items: [] }),
+      tradingEnabled: vi.fn().mockResolvedValue(true),
+    };
+    const trades = {
+      simulate: vi.fn().mockResolvedValue({}),
+      prepareExternal: vi.fn().mockResolvedValue({}),
+      confirmExternal: vi.fn().mockResolvedValue({}),
+      status: vi.fn().mockResolvedValue({}),
+    };
+    const server = createMcpServer({ adapter: adapter as never, trades: trades as never });
+    const client = new Client({ name: "test", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    const operationAccessToken = "operation-access-token-with-at-least-32-characters";
+    await client.callTool({ name: "get_neon_assets", arguments: { tokenId: "9751", walletType: "eoa" } });
+    await client.callTool({ name: "get_neon_balances", arguments: { tokenId: "9751", walletType: "eoa" } });
+    await client.callTool({ name: "get_neon_activity", arguments: { tokenId: "9751", walletType: "eoa" } });
+    await client.callTool({ name: "simulate_neon_trade", arguments: { quoteId: "11111111-1111-4111-8111-111111111111", operationAccessToken } });
+    await client.callTool({ name: "prepare_neon_trade", arguments: { quoteId: "11111111-1111-4111-8111-111111111111", operationAccessToken } });
+    await client.callTool({ name: "get_neon_trade_status", arguments: { tradeIdOrHash: "trade", operationAccessToken } });
+    expect(adapter.getAssets).toHaveBeenCalledWith(9751n, "eoa");
+    expect(adapter.getBalances).toHaveBeenCalledWith(9751n, "eoa");
+    expect(adapter.getActivity).toHaveBeenCalledWith(9751n, "eoa");
+    expect(trades.simulate).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111", operationAccessToken);
+    expect(trades.prepareExternal).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111", operationAccessToken);
+    expect(trades.status).toHaveBeenCalledWith("trade", operationAccessToken);
+    await client.close(); await server.close();
+  });
+
   it("blocks any CCFF00-involving trade while tradingEnabled is false", async () => {
     const publicClient = { readContract: async (request: { functionName: string }) => request.functionName === "tradingEnabled" ? false : 0n };
     const adapter = new Ccff00Adapter(publicClient as never, {} as never, {} as never);
@@ -45,12 +79,36 @@ describe("CCFF00 adapter surface and lock", () => {
   });
 
   it("selects either the parent EOA or canonical TBA as the trade wallet", async () => {
-    const adapter = new Ccff00Adapter({} as never, {} as never, {} as never);
+    const publicClient = { readContract: vi.fn().mockResolvedValue(1n) };
+    const adapter = new Ccff00Adapter(publicClient as never, {} as never, {} as never);
     const owner = "0x1111111111111111111111111111111111111111";
     const canonicalTba = "0x2222222222222222222222222222222222222222";
-    vi.spyOn(adapter, "resolveAccount").mockResolvedValue({ tokenId: 9751n, owner, canonicalTba, deployed: true } as never);
+    vi.spyOn(adapter, "resolveAccount").mockResolvedValue({ tokenId: 9751n, owner, canonicalTba, nftTba: canonicalTba, registryTba: canonicalTba, deployed: true, codeBytes: 173, activationRequired: false } as never);
     await expect(adapter.resolveTradeWallet(9751n, "eoa")).resolves.toMatchObject({ walletType: "eoa", controller: owner, walletAddress: owner, canonicalTba });
-    await expect(adapter.resolveTradeWallet(9751n, "ccff00-erc6551")).resolves.toMatchObject({ walletType: "ccff00-erc6551", controller: owner, walletAddress: canonicalTba, canonicalTba });
+    expect(publicClient.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "balanceOf", args: [owner] }));
+    await expect(adapter.resolveTradeWallet(9751n, "ccff00-erc6551")).resolves.toMatchObject({ walletType: "ccff00-erc6551", controller: owner, walletAddress: canonicalTba, canonicalTba, nftTba: canonicalTba, registryTba: canonicalTba, codeBytes: 173 });
+  });
+
+  it("denies parent mode when the resolved parent no longer owns any Square", async () => {
+    const adapter = new Ccff00Adapter({ readContract: vi.fn().mockResolvedValue(0n) } as never, {} as never, {} as never);
+    vi.spyOn(adapter, "resolveAccount").mockResolvedValue({ tokenId: 9751n, owner: "0x1111111111111111111111111111111111111111", canonicalTba: "0x2222222222222222222222222222222222222222", deployed: true } as never);
+    await expect(adapter.resolveTradeWallet(9751n, "eoa")).rejects.toThrow(/at least one CCFF00 Square/i);
+  });
+
+  it("reads balances from the explicitly selected parent or Square wallet", async () => {
+    const owner = "0x1111111111111111111111111111111111111111";
+    const canonicalTba = "0x2222222222222222222222222222222222222222";
+    const observedOwners: string[] = [];
+    const publicClient = { readContract: vi.fn(async ({ functionName, args }: { functionName: string; args?: readonly string[] }) => {
+      if (functionName === "balanceOf" && args?.[0]) observedOwners.push(args[0]);
+      return 1n;
+    }) };
+    const adapter = new Ccff00Adapter(publicClient as never, {} as never, {} as never);
+    vi.spyOn(adapter, "resolveAccount").mockResolvedValue({ tokenId: 9751n, owner, canonicalTba, deployed: true } as never);
+    await adapter.getBalances(9751n, "eoa");
+    await adapter.getBalances(9751n, "ccff00-erc6551");
+    expect(observedOwners.slice(1, 5)).toEqual([owner, owner, owner, owner]);
+    expect(observedOwners.slice(5, 9)).toEqual([canonicalTba, canonicalTba, canonicalTba, canonicalTba]);
   });
 
   it("requests an EOA trade quote for the parent address instead of the TBA", async () => {

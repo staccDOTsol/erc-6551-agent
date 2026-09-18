@@ -22,6 +22,7 @@ import type { SerializedWriteCoordinator } from "../../state/write-coordinator.j
 import { SerializedWriteCoordinator as WriteCoordinator } from "../../state/write-coordinator.js";
 import { resolveNeonWallet, type NeonWallet } from "../../adapters/ccff00/wallet.js";
 import { WalletExecutionPipeline } from "../../execution/pipeline.js";
+import { createOperationAccess, verifyOperationAccess } from "../../security/operation-access.js";
 
 export const MINT_GAS_FLOOR = 180_000n;
 export const mintGasLimit = (estimated: bigint) => {
@@ -48,6 +49,7 @@ export interface MintOperationRecord {
   receiptBlockHash?: Hash;
   result?: Record<string, unknown>;
   error?: string;
+  operationAccessHash: string;
 }
 
 export interface MintOperationStore {
@@ -86,6 +88,12 @@ export class Ccff00MintCapability {
     this.eoa = new EoaWalletDriver(deps.publicClient);
     this.coordinator = deps.coordinator ?? new WriteCoordinator();
     this.pipeline = new WalletExecutionPipeline(deps.publicClient);
+  }
+
+  private authorizedRecord(idOrHash: string, operationAccessToken: string | undefined): MintOperationRecord {
+    const record = this.deps.store.get(idOrHash);
+    verifyOperationAccess(record.operationAccessHash, operationAccessToken);
+    return record;
   }
 
   private async sale(): Promise<SaleSnapshot> {
@@ -129,16 +137,18 @@ export class Ccff00MintCapability {
     this.deps.store.pruneExpired(Date.now());
     const parentWallet = getAddress(input.parentWallet);
     const built = await this.build({ parentWallet, quantity: input.quantity.toString(), submissionMode: input.submissionMode });
+    const access = createOperationAccess();
     const record: MintOperationRecord = {
       id: randomUUID(), status: "prepared", expiresAt: Date.now() + 5 * 60_000, parentWallet, submissionMode: input.submissionMode,
       quantity: input.quantity.toString(), pricePerToken: built.sale.mintPrice.toString(), totalValue: built.totalValue.toString(), calldata: built.calldata,
+      operationAccessHash: access.hash,
     };
     this.deps.store.create(record);
-    return this.present(record, built.sale);
+    return { ...this.present(record, built.sale), operationAccessToken: access.token };
   }
 
-  async simulate(operationId: string) {
-    const existing = this.deps.store.get(operationId);
+  async simulate(operationId: string, operationAccessToken: string) {
+    const existing = this.authorizedRecord(operationId, operationAccessToken);
     if (Date.now() > existing.expiresAt) throw new Error("Prepared mint operation expired.");
     if (!this.deps.store.transition(operationId, ["prepared", "simulated"], "simulating")) throw new Error("Mint operation cannot be simulated from its current state.");
     const record = this.deps.store.get(operationId);
@@ -155,10 +165,10 @@ export class Ccff00MintCapability {
     }
   }
 
-  async execute(operationId: string) {
+  async execute(operationId: string, operationAccessToken: string) {
     if (this.deps.mode !== "write") throw new Error("Transaction execution is disabled in read-only mode.");
     if (!this.deps.account) throw new Error("Write-mode signer is unavailable.");
-    const prepared = this.deps.store.get(operationId);
+    const prepared = this.authorizedRecord(operationId, operationAccessToken);
     if (Date.now() > prepared.expiresAt) throw new Error("Prepared mint operation expired.");
     if (prepared.submissionMode !== "agent-controlled") throw new Error("This mint operation requires an external browser signature.");
     if (!this.deps.store.claim(operationId)) throw new Error("Mint operation has already been executed or is already in progress.");
@@ -201,8 +211,8 @@ export class Ccff00MintCapability {
     });
   }
 
-  async confirmExternal(input: { operationId: string; transactionHash: Hash }) {
-    const record = this.deps.store.get(input.operationId);
+  async confirmExternal(input: { operationId: string; transactionHash: Hash; operationAccessToken: string }) {
+    const record = this.authorizedRecord(input.operationId, input.operationAccessToken);
     if (!record.transactionHash && Date.now() > record.expiresAt) throw new Error("Prepared mint operation expired.");
     if (record.submissionMode !== "external-signature") throw new Error("This mint operation is reserved for agent-controlled execution.");
     if (record.status === "verified" && record.transactionHash?.toLowerCase() === input.transactionHash.toLowerCase() && record.result) return record.result;
@@ -262,9 +272,9 @@ export class Ccff00MintCapability {
     return { operationId: record.id, status: "verified", parentWallet: record.parentWallet, transactionHash, receiptBlockNumber: receipt.blockNumber.toString(), receiptBlockHash: receipt.blockHash, quantity: record.quantity, paid: record.totalValue, tokenIds: tokenIds.map(String), neons };
   }
 
-  async recover(operationIdOrHash: string) {
+  async recover(operationIdOrHash: string, operationAccessToken: string) {
     if (this.deps.mode !== "write") throw new Error("Mint transaction recovery is disabled in read-only mode.");
-    const record = this.deps.store.get(operationIdOrHash);
+    const record = this.authorizedRecord(operationIdOrHash, operationAccessToken);
     const transactionHash = record.transactionHash;
     if (!transactionHash || !record.serializedTransaction || !["signed", "submission_unknown"].includes(record.status)) throw new Error("Mint operation is not eligible for signed transaction recovery.");
     if (keccak256(record.serializedTransaction).toLowerCase() !== transactionHash.toLowerCase()) {
@@ -281,11 +291,11 @@ export class Ccff00MintCapability {
     } catch (error) {
       this.deps.store.transition(record.id, ["signed"], "submission_unknown", { error: error instanceof Error ? error.message : "Signed mint recovery broadcast is uncertain." });
     }
-    return this.status(record.id);
+    return this.status(record.id, operationAccessToken);
   }
 
-  async status(operationIdOrHash: string) {
-    let record = this.deps.store.get(operationIdOrHash);
+  async status(operationIdOrHash: string, operationAccessToken: string) {
+    let record = this.authorizedRecord(operationIdOrHash, operationAccessToken);
     const transactionHash = record.transactionHash;
     if (!transactionHash) return this.publicRecord(record);
     const clearStaleEvidence = { result: undefined, receiptBlockNumber: undefined, receiptBlockHash: undefined };
@@ -327,8 +337,8 @@ export class Ccff00MintCapability {
     return this.publicRecord(this.deps.store.get(record.id));
   }
 
-  private publicRecord(record: MintOperationRecord): Omit<MintOperationRecord, "serializedTransaction"> {
-    const { serializedTransaction: _secretSignedBytes, ...safe } = record;
+  private publicRecord(record: MintOperationRecord): Omit<MintOperationRecord, "serializedTransaction" | "operationAccessHash"> {
+    const { serializedTransaction: _secretSignedBytes, operationAccessHash: _secretAccessHash, ...safe } = record;
     return Object.fromEntries(Object.entries(safe).filter(([, value]) => value !== undefined)) as Omit<MintOperationRecord, "serializedTransaction">;
   }
 

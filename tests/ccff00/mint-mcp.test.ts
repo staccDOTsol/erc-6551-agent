@@ -44,17 +44,18 @@ describe("CCFF00 mint MCP surface", () => {
       status: vi.fn().mockReturnValue({ status: "verified" }),
     };
     const account = { address: "0x2222222222222222222222222222222222222222" };
+    const operationAccessToken = "operation-access-token-with-at-least-32-characters";
     await withClient({ adapter: { id: "ccff00" }, trades: {}, mints, account }, async (client) => {
       await client.callTool({ name: "prepare_ccff00_mint", arguments: { quantity: "2" } });
-      await client.callTool({ name: "simulate_ccff00_mint", arguments: { operationId: "11111111-1111-4111-8111-111111111111" } });
-      await client.callTool({ name: "execute_ccff00_mint", arguments: { operationId: "11111111-1111-4111-8111-111111111111" } });
-      await client.callTool({ name: "recover_ccff00_mint", arguments: { operationIdOrHash: "op" } });
-      await client.callTool({ name: "get_ccff00_mint_status", arguments: { operationIdOrHash: "op" } });
+      await client.callTool({ name: "simulate_ccff00_mint", arguments: { operationId: "11111111-1111-4111-8111-111111111111", operationAccessToken } });
+      await client.callTool({ name: "execute_ccff00_mint", arguments: { operationId: "11111111-1111-4111-8111-111111111111", operationAccessToken } });
+      await client.callTool({ name: "recover_ccff00_mint", arguments: { operationIdOrHash: "op", operationAccessToken } });
+      await client.callTool({ name: "get_ccff00_mint_status", arguments: { operationIdOrHash: "op", operationAccessToken } });
     });
     expect(mints.prepare).toHaveBeenCalledWith({ parentWallet: account.address, quantity: 2n, submissionMode: "agent-controlled" });
-    expect(mints.simulate).toHaveBeenCalledOnce();
-    expect(mints.execute).toHaveBeenCalledOnce();
-    expect(mints.recover).toHaveBeenCalledWith("op");
-    expect(mints.status).toHaveBeenCalledOnce();
+    expect(mints.simulate).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111", operationAccessToken);
+    expect(mints.execute).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111", operationAccessToken);
+    expect(mints.recover).toHaveBeenCalledWith("op", operationAccessToken);
+    expect(mints.status).toHaveBeenCalledWith("op", operationAccessToken);
   });
 });

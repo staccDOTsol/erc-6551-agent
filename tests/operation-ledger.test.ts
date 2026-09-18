@@ -37,6 +37,7 @@ const record = {
   pricePerToken: "3000000000000000",
   totalValue: "3000000000000000",
   calldata: "0x12345678",
+  operationAccessHash: "11".repeat(32),
 } as const;
 
 describe("operation ledger", () => {

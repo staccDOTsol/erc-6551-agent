@@ -24,10 +24,14 @@ import { resolveNeonWallet } from "./wallet.js";
 import { findCcff00Asset, verifyCcff00Deployment, type VerifiedCcff00Deployment } from "./startup.js";
 import { validateLifiQuote, type LifiQuote, type ValidatedQuote } from "./swap-policy.js";
 import { Ccff00WalletDriver } from "../../wallets/drivers/ccff00-erc6551.js";
+import { assertParentOwnsAnySquare } from "./membership.js";
+import { createOperationAccess, verifyOperationAccess } from "../../security/operation-access.js";
+import { ShortLivedDeduper } from "../../security/rate-limit.js";
 
 export interface PersistedCcff00Quote {
   request: { tokenId: string; tba: Address; controller: Address; canonicalTba: Address; walletType: "eoa" | "ccff00-erc6551"; sellToken: Address; buyToken: Address; sellAmountRaw: string; maxSlippageBps: number; quotedAt: number };
   raw: LifiQuote;
+  operationAccessHash: string;
 }
 
 export class Ccff00Adapter implements ExecutableTradeAdapter {
@@ -35,6 +39,7 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
   readonly lifiDiamond = D.lifiDiamond;
   readonly accountExecution = "execute" as const;
   readonly walletDriver: Ccff00WalletDriver;
+  private readonly quoteDeduper = new ShortLivedDeduper<LifiQuote>();
   private verified?: VerifiedCcff00Deployment;
   constructor(readonly client: PublicClient, readonly config: AgentConfig, readonly ledger: SqliteTradeLedger, private readonly fetcher: typeof fetch = fetch) {
     this.walletDriver = new Ccff00WalletDriver(client);
@@ -52,7 +57,9 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
   }
   async resolveTradeWallet(tokenId: bigint, walletType: "eoa" | "ccff00-erc6551") {
     const wallet = await this.resolveAccount(tokenId);
+    if (walletType === "eoa") await assertParentOwnsAnySquare(this.client, wallet.owner);
     return {
+      ...wallet,
       tokenId,
       walletType,
       controller: wallet.owner,
@@ -62,6 +69,13 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
     };
   }
   findTradeAsset(address: string) { return findCcff00Asset(address); }
+
+  async assertTradeWalletEligible(input: { tokenId: bigint; walletType: "eoa" | "ccff00-erc6551"; controller: Address; walletAddress: Address }): Promise<void> {
+    if (input.walletType === "eoa") {
+      if (input.controller.toLowerCase() !== input.walletAddress.toLowerCase()) throw new Error("Parent execution address does not match its controller.");
+      await assertParentOwnsAnySquare(this.client, input.controller);
+    }
+  }
 
   async tradingEnabled(): Promise<boolean> {
     return this.client.readContract({ address: D.token, abi: ccff00TokenAbi, functionName: "tradingEnabled" });
@@ -88,27 +102,36 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
     return `CCFF00 Agent Trade\n\nNeon #${trade.tokenId} swapped ${trade.soldRaw} ${trade.soldSymbol}\nfor ${trade.boughtRaw} ${trade.boughtSymbol} on Robinhood Chain.\nYOUR NFT IS THE WALLET.\n${D.explorerUrl}/tx/${trade.transactionHash}`;
   }
 
-  async getBalances(tokenId: bigint) {
-    const wallet = await this.resolveAccount(tokenId);
-    return Promise.all(D.assets.map(async (asset) => ({ ...asset, raw: await this.client.readContract({ address: asset.address, abi: erc20Abi, functionName: "balanceOf", args: [wallet.canonicalTba] }) })));
+  private balancesAt(address: Address) {
+    return Promise.all(D.assets.map(async (asset) => ({ ...asset, raw: await this.client.readContract({ address: asset.address, abi: erc20Abi, functionName: "balanceOf", args: [address] }) })));
   }
-  async getAssets(tokenId: bigint) {
-    const wallet = await this.resolveAccount(tokenId);
-    const [nativeRaw, balances, tradingEnabled] = await Promise.all([this.client.getBalance({ address: wallet.canonicalTba }), this.getBalances(tokenId), this.tradingEnabled()]);
+  async getBalances(tokenId: bigint, walletType: "eoa" | "ccff00-erc6551" = "ccff00-erc6551") {
+    const wallet = await this.resolveTradeWallet(tokenId, walletType);
+    return this.balancesAt(wallet.walletAddress);
+  }
+  async getAssets(tokenId: bigint, walletType: "eoa" | "ccff00-erc6551" = "ccff00-erc6551") {
+    const wallet = await this.resolveTradeWallet(tokenId, walletType);
+    const [nativeRaw, balances, tradingEnabled] = await Promise.all([this.client.getBalance({ address: wallet.walletAddress }), this.balancesAt(wallet.walletAddress), this.tradingEnabled()]);
     return { wallet, native: { symbol: "ETH", raw: nativeRaw, decimals: 18 }, balances, ccff00: { address: D.token, tradingEnabled, locked: !tradingEnabled } };
   }
-  async getActivity(tokenId: bigint) {
-    const wallet = await this.resolveAccount(tokenId);
-    const response = await this.fetcher(`${D.explorerUrl}/api/v2/addresses/${wallet.canonicalTba}/token-transfers?type=ERC-20`);
+  async getActivity(tokenId: bigint, walletType: "eoa" | "ccff00-erc6551" = "ccff00-erc6551") {
+    const wallet = await this.resolveTradeWallet(tokenId, walletType);
+    const response = await this.fetcher(`${D.explorerUrl}/api/v2/addresses/${wallet.walletAddress}/token-transfers?type=ERC-20`);
     if (!response.ok) throw new Error(`Blockscout activity unavailable (${response.status}).`);
     const body = await response.json() as { items?: unknown[]; next_page_params?: unknown };
-    return { tokenId: tokenId.toString(), tba: wallet.canonicalTba, items: Array.isArray(body.items) ? body.items.slice(0, 25) : [], hasMore: !!body.next_page_params };
+    return { tokenId: tokenId.toString(), walletType, walletAddress: wallet.walletAddress, tba: wallet.canonicalTba, items: Array.isArray(body.items) ? body.items.slice(0, 25) : [], hasMore: !!body.next_page_params };
   }
 
-  async getQuote(input: { tokenId: string; walletType?: "eoa" | "ccff00-erc6551"; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number }) {
+  async getQuote(input: { tokenId: string; walletType?: "eoa" | "ccff00-erc6551"; sellToken: string; buyToken: string; sellAmountRaw: string; maxSlippageBps: number; parentAddress?: Address; canonicalTba?: Address }) {
     const tokenId = BigInt(input.tokenId);
     const walletType = input.walletType ?? "ccff00-erc6551";
-    const wallet = await this.resolveTradeWallet(tokenId, walletType);
+    const wallet = walletType === "eoa" && input.parentAddress && input.canonicalTba
+      ? await (async () => {
+          const parent = getAddress(input.parentAddress!);
+          await assertParentOwnsAnySquare(this.client, parent);
+          return { tokenId, walletType, controller: parent, walletAddress: parent, canonicalTba: getAddress(input.canonicalTba!), deployed: true };
+        })()
+      : await this.resolveTradeWallet(tokenId, walletType);
     if (walletType === "ccff00-erc6551" && !wallet.deployed) throw new Error("CCFF00 TBA is not activated; this adapter will not activate it automatically.");
     const sell = findCcff00Asset(input.sellToken);
     const buy = findCcff00Asset(input.buyToken);
@@ -119,15 +142,23 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
     const balance = await this.client.readContract({ address: sell.address, abi: erc20Abi, functionName: "balanceOf", args: [wallet.walletAddress] });
     if (balance < sellAmountRaw) throw new Error("Trade wallet has insufficient source-token balance.");
     const params = new URLSearchParams({ fromChain: String(D.chainId), toChain: String(D.chainId), fromToken: sell.address, toToken: buy.address, fromAmount: sellAmountRaw.toString(), fromAddress: wallet.walletAddress, toAddress: wallet.walletAddress, slippage: String(input.maxSlippageBps / 10_000), allowExchanges: "fly" });
-    const response = await this.fetcher(`https://li.quest/v1/quote?${params}`);
-    if (!response.ok) throw new Error(`LI.FI/Fly quote unavailable (${response.status}); no fallback route is permitted.`);
-    const raw = await response.json() as LifiQuote;
+    const quoteUrl = `https://li.quest/v1/quote?${params}`;
+    const raw = await this.quoteDeduper.getOrCreate(quoteUrl, async () => {
+      const response = await this.fetcher(quoteUrl);
+      if (!response.ok) throw new Error(`LI.FI/Fly quote unavailable (${response.status}); no fallback route is permitted.`);
+      return response.json() as Promise<LifiQuote>;
+    });
     const quotedAt = Date.now();
     const validated = validateLifiQuote({ tba: wallet.walletAddress, sellToken: getAddress(sell.address), buyToken: getAddress(buy.address), sellAmountRaw, maxSlippageBps: input.maxSlippageBps, quotedAt }, raw, this.routePolicy());
     const quoteId = randomUUID();
-    const payload: PersistedCcff00Quote = { request: { tokenId: tokenId.toString(), tba: wallet.walletAddress, controller: wallet.controller, canonicalTba: wallet.canonicalTba, walletType, sellToken: validated.request.sellToken, buyToken: validated.request.buyToken, sellAmountRaw: sellAmountRaw.toString(), maxSlippageBps: input.maxSlippageBps, quotedAt }, raw };
+    const access = createOperationAccess();
+    const payload: PersistedCcff00Quote = { request: { tokenId: tokenId.toString(), tba: wallet.walletAddress, controller: wallet.controller, canonicalTba: wallet.canonicalTba, walletType, sellToken: validated.request.sellToken, buyToken: validated.request.buyToken, sellAmountRaw: sellAmountRaw.toString(), maxSlippageBps: input.maxSlippageBps, quotedAt }, raw, operationAccessHash: access.hash };
     this.ledger.saveQuote({ id: quoteId, tokenId: tokenId.toString(), payload, expiresAt: validated.expiresAt });
-    return { quoteId, tokenId: tokenId.toString(), walletType, walletAddress: wallet.walletAddress, controller: wallet.controller, canonicalTba: wallet.canonicalTba, tba: wallet.canonicalTba, sellToken: sell, buyToken: buy, sellAmountRaw: sellAmountRaw.toString(), estimatedOutputRaw: validated.estimatedOutputRaw.toString(), minimumOutputRaw: validated.minimumOutputRaw.toString(), expiresAt: validated.expiresAt };
+    return { quoteId, operationAccessToken: access.token, tokenId: tokenId.toString(), walletType, walletAddress: wallet.walletAddress, controller: wallet.controller, canonicalTba: wallet.canonicalTba, tba: wallet.canonicalTba, sellToken: sell, buyToken: buy, sellAmountRaw: sellAmountRaw.toString(), estimatedOutputRaw: validated.estimatedOutputRaw.toString(), minimumOutputRaw: validated.minimumOutputRaw.toString(), expiresAt: validated.expiresAt };
+  }
+  assertQuoteAccess(quoteId: string, operationAccessToken: string | undefined): void {
+    const record = this.ledger.getFreshQuote(quoteId, 0);
+    verifyOperationAccess((record.payload as PersistedCcff00Quote).operationAccessHash, operationAccessToken);
   }
   loadQuote(quoteId: string, now = Date.now()): { persisted: PersistedCcff00Quote; validated: ValidatedQuote } {
     const record = this.ledger.getFreshQuote(quoteId, now);

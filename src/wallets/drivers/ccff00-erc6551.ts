@@ -59,7 +59,7 @@ export class Ccff00WalletDriver implements WalletDriver {
   async simulate(publicClient: PublicClient, envelope: ExecutionEnvelope): Promise<SimulatedExecution> {
     const simulation = await publicClient.simulateContract(envelope.contractRequest as never);
     const estimatedGas = await publicClient.estimateContractGas(simulation.request as never);
-    return { envelope, request: simulation.request as Record<string, unknown>, estimatedGas };
+    return { envelope, request: simulation.request as Record<string, unknown>, estimatedGas, result: simulation.result };
   }
 
   async submit(walletClient: Parameters<WalletDriver["submit"]>[0], controller: ControllerContext, simulation: SimulatedExecution) {

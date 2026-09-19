@@ -21,12 +21,15 @@ import { Ccff00Adapter } from "./adapters/ccff00/adapter.js";
 import { StonkTradeService } from "./services/trade.js";
 import { SqliteOperationLedger } from "./state/operation-ledger.js";
 import { Ccff00MintCapability } from "./capabilities/ccff00/mint.js";
+import { WalletCapability } from "./capabilities/ccff00/wallet.js";
+import { SqliteWalletOperationLedger } from "./state/wallet-operation-ledger.js";
 
 export async function createApplication(config: AgentConfig = loadConfig()) {
   const { publicClient, walletClient, account } = createClients(config);
   const ledger = new SqliteTradeLedger(config.statePath);
   const coordinator = new SerializedWriteCoordinator();
   const operations = new SqliteOperationLedger(config.statePath);
+  const walletOperations = new SqliteWalletOperationLedger(config.statePath);
   const adapter = config.adapter === "ccff00"
     ? new Ccff00Adapter(publicClient, config, ledger)
     : new StonkBrokersAdapter(publicClient, config, ledger);
@@ -35,5 +38,8 @@ export async function createApplication(config: AgentConfig = loadConfig()) {
   const mints = config.adapter === "ccff00"
     ? new Ccff00MintCapability({ publicClient, store: operations, confirmations: config.confirmations, mode: config.mode, walletClient, account, coordinator })
     : undefined;
-  return { config, publicClient, ledger, operations, coordinator, adapter, trades, mints, account };
+  const wallets = config.adapter === "ccff00"
+    ? new WalletCapability({ publicClient, adapter: adapter as Ccff00Adapter, store: walletOperations, confirmations: config.confirmations })
+    : undefined;
+  return { config, publicClient, ledger, operations, walletOperations, coordinator, adapter, trades, mints, wallets, account };
 }

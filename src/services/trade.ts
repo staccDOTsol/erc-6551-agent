@@ -63,11 +63,16 @@ export class StonkTradeService {
     if (!this.adapter.assertQuoteAccess) throw new Error("CCFF00 operation isolation is unavailable.");
     this.adapter.assertQuoteAccess(quoteId, operationAccessToken);
   }
-  private async allowance(token: Address, owner: Address): Promise<bigint> {
-    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, this.diamond()] });
+  private async allowance(token: Address, owner: Address, blockNumber?: bigint): Promise<bigint> {
+    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, this.diamond()], ...(blockNumber === undefined ? {} : { blockNumber }) });
   }
-  private async balance(token: Address, owner: Address): Promise<bigint> {
-    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [owner] });
+  private async balance(token: Address, owner: Address, blockNumber?: bigint): Promise<bigint> {
+    return this.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [owner], ...(blockNumber === undefined ? {} : { blockNumber }) });
+  }
+  private async assertCanonicalReceipt(receipt: { blockNumber: bigint; blockHash?: Hash }): Promise<void> {
+    if (!receipt.blockHash) throw new Error("Transaction receipt is missing its block hash.");
+    const block = await this.publicClient.getBlock({ blockNumber: receipt.blockNumber });
+    if (!block.hash || block.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) throw new Error("Transaction receipt is not in the canonical block.");
   }
   private async simulateOuter(tba: Address, owner: Address | Account, target: Address, calldata: Hex) {
     const request = this.adapter.outerExecuteRequest({ tba, owner: owner as Address, target, calldata });
@@ -159,6 +164,7 @@ export class StonkTradeService {
     await driver.verifyAuthorization(wallet, controller);
     await this.assertTradeWalletEligible({ tokenId: BigInt(request.tokenId), walletType, controller: wallet.controller, walletAddress: wallet.address });
     if (wallet.address.toLowerCase() !== run.walletAddress.toLowerCase() || wallet.controller.toLowerCase() !== run.controller.toLowerCase()) throw new Error("Prepared trade wallet authorization changed.");
+    await this.assertTradeAllowed(request.sellToken, request.buyToken);
 
     const currentAllowance = await this.allowance(request.sellToken, wallet.address);
     const amounts = approvalPlan(currentAllowance, BigInt(request.sellAmountRaw));
@@ -196,7 +202,9 @@ export class StonkTradeService {
     }
     const pipeline = new WalletExecutionPipeline(this.publicClient);
     const envelope = pipeline.prepare(driver, { capability: "trade", wallet, call, intent: { tradeId, step } });
+    await this.assertTradeAllowed(request.sellToken, request.buyToken);
     const simulation = await pipeline.simulate(driver, envelope);
+    await this.assertTradeAllowed(request.sellToken, request.buyToken);
     this.ledger.recordExternalStep({
       tradeId,
       step,
@@ -282,18 +290,19 @@ export class StonkTradeService {
     if (pending.status === "prepared" && !this.ledger.markExternalStepSubmitted(input.tradeId, pending.order, input.transactionHash)) throw new Error("Caller-signed trade step was already claimed.");
     const receipt = await this.publicClient.waitForTransactionReceipt({ hash: input.transactionHash, confirmations: this.config.confirmations, timeout: 120_000 });
     if (receipt.status !== "success") throw new Error(`${pending.step} transaction reverted.`);
+    await this.assertCanonicalReceipt(receipt);
 
     if (pending.step === "approval-reset" || pending.step === "approval-exact") {
       const expected = pending.step === "approval-reset" ? 0n : BigInt(request.sellAmountRaw);
-      if (await this.allowance(request.sellToken, wallet.address) !== expected) throw new Error(`${pending.step} allowance verification failed.`);
+      if (await this.allowance(request.sellToken, wallet.address, receipt.blockNumber) !== expected) throw new Error(`${pending.step} allowance verification failed.`);
       if (!this.ledger.markExternalStepConfirmed(input.tradeId, pending.order, input.transactionHash)) throw new Error("Caller-signed approval step could not be confirmed.");
       return this.prepareExternalStep(input.tradeId, request, loaded.validated);
     }
 
     const [sellAfter, buyAfter, residualAllowance] = await Promise.all([
-      this.balance(request.sellToken, wallet.address),
-      this.balance(request.buyToken, wallet.address),
-      this.allowance(request.sellToken, wallet.address),
+      this.balance(request.sellToken, wallet.address, receipt.blockNumber),
+      this.balance(request.buyToken, wallet.address, receipt.blockNumber),
+      this.allowance(request.sellToken, wallet.address, receipt.blockNumber),
     ]);
     const changes = verifyTradeBalanceChanges({
       sellBefore: BigInt(run.sellBefore),
@@ -309,6 +318,7 @@ export class StonkTradeService {
     const bought = this.adapter.findTradeAsset(request.buyToken);
     const details = {
       transactionHash: input.transactionHash,
+      receiptBlockHash: receipt.blockHash!,
       authorizedQuoteId: this.ledger.getTrade(input.tradeId).quoteId,
       executedQuoteId: run.executedQuoteId,
       authorizedMinimumOutputRaw: run.authorizedMinimumOutput,
@@ -367,9 +377,10 @@ export class StonkTradeService {
             throw error;
           }
           if (receipt.status !== "success") throw new Error(`${step} transaction reverted.`);
+          await this.assertCanonicalReceipt(receipt);
           this.ledger.markStepConfirmed(tradeId, step);
           if (amount === validated.request.sellAmountRaw) exactApprovalConfirmed = true;
-          const observed = await this.allowance(validated.request.sellToken, wallet.canonicalTba);
+          const observed = await this.allowance(validated.request.sellToken, wallet.canonicalTba, receipt.blockNumber);
           if (observed !== amount) throw new Error(`${step} allowance verification failed.`);
         }
 
@@ -396,20 +407,21 @@ export class StonkTradeService {
           this.ledger.markVerificationFailed(tradeId, "Swap transaction reverted.");
           throw new Error("Swap transaction reverted.");
         }
+        await this.assertCanonicalReceipt(receipt);
         this.ledger.markConfirmed(tradeId);
         let sellAfter: bigint;
         let buyAfter: bigint;
         let residualAllowance: bigint;
         try {
           [sellAfter, buyAfter, residualAllowance] = await Promise.all([
-            this.balance(validated.request.sellToken, wallet.canonicalTba),
-            this.balance(validated.request.buyToken, wallet.canonicalTba),
-            this.allowance(validated.request.sellToken, wallet.canonicalTba),
+            this.balance(validated.request.sellToken, wallet.canonicalTba, receipt.blockNumber),
+            this.balance(validated.request.buyToken, wallet.canonicalTba, receipt.blockNumber),
+            this.allowance(validated.request.sellToken, wallet.canonicalTba, receipt.blockNumber),
           ]);
           const changes = verifyTradeBalanceChanges({ sellBefore, sellAfter, buyBefore, buyAfter, input: validated.request.sellAmountRaw, minimumOutput: validated.minimumOutputRaw, residualAllowance });
           const sold = this.adapter.findTradeAsset(validated.request.sellToken);
           const bought = this.adapter.findTradeAsset(validated.request.buyToken);
-          const details = { transactionHash, authorizedQuoteId: quoteId, executedQuoteId, authorizedMinimumOutputRaw: authorizedMinimumOutput.toString(), executedMinimumOutputRaw: validated.minimumOutputRaw.toString(), soldRaw: changes.soldRaw.toString(), boughtRaw: changes.boughtRaw.toString(), soldSymbol: sold.symbol, boughtSymbol: bought.symbol };
+          const details = { transactionHash, receiptBlockHash: receipt.blockHash!, authorizedQuoteId: quoteId, executedQuoteId, authorizedMinimumOutputRaw: authorizedMinimumOutput.toString(), executedMinimumOutputRaw: validated.minimumOutputRaw.toString(), soldRaw: changes.soldRaw.toString(), boughtRaw: changes.boughtRaw.toString(), soldSymbol: sold.symbol, boughtSymbol: bought.symbol };
           this.ledger.markBalanceVerified(tradeId, details);
           let xPostStatus = "disabled";
           if (this.config.autoPostToX && this.config.xAccessToken) {
@@ -440,8 +452,9 @@ export class StonkTradeService {
             this.ledger.recordStepSubmitted(tradeId, "approval-cleanup", hash);
             const receipt = await this.publicClient.waitForTransactionReceipt({ hash, confirmations: this.config.confirmations, timeout: 90_000 });
             if (receipt.status !== "success") throw new Error("Approval cleanup transaction reverted.");
+            await this.assertCanonicalReceipt(receipt);
             this.ledger.markStepConfirmed(tradeId, "approval-cleanup");
-            if (await this.allowance(initial.validated.request.sellToken, wallet.canonicalTba) !== 0n) throw new Error("Approval cleanup did not produce zero allowance.");
+            if (await this.allowance(initial.validated.request.sellToken, wallet.canonicalTba, receipt.blockNumber) !== 0n) throw new Error("Approval cleanup did not produce zero allowance.");
           });
         } catch (cleanupError) {
           this.ledger.markCleanupRequired(tradeId, cleanupError instanceof Error ? cleanupError.message : "Approval cleanup requires manual reconciliation.");
@@ -473,6 +486,11 @@ export class StonkTradeService {
       try {
         const found = await this.publicClient.getTransactionReceipt({ hash: trade.transactionHash as Hash });
         receipt = { status: found.status, blockNumber: found.blockNumber.toString() };
+        const expectedBlockHash = trade.details?.receiptBlockHash;
+        if (expectedBlockHash) {
+          const block = await this.publicClient.getBlock({ blockNumber: found.blockNumber });
+          if (!found.blockHash || !block.hash || found.blockHash.toLowerCase() !== expectedBlockHash.toLowerCase() || block.hash.toLowerCase() !== found.blockHash.toLowerCase()) this.ledger.markVerificationFailed(trade.id, "Reconciled trade receipt canonicality changed.");
+        }
         if (trade.status === "submitted" && found.status === "success") this.ledger.markConfirmed(trade.id);
         if (["submitted", "confirmed"].includes(trade.status) && found.status !== "success") this.ledger.markVerificationFailed(trade.id, "Reconciled swap receipt reverted.");
         trade = this.ledger.getTrade(trade.id);

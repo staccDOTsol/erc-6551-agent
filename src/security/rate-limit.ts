@@ -15,7 +15,7 @@
 import { isIP } from "node:net";
 import type { RequestHandler } from "express";
 
-const QUOTE_TOOLS = new Set(["get_neon_trade_quote", "get_trade_quote"]);
+const QUOTE_TOOLS = new Set(["get_neon_trade_quote", "get_trade_quote", "prepare_wallet_action", "discover_wallet_tokens", "discover_wallet_nfts"]);
 const isLoopback = (address: string) => address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
 
 export function trustedClientIdentity(remoteAddress: string | undefined, forwardedAddress: string | undefined): string {
@@ -74,10 +74,10 @@ export function mcpQuoteRateLimit(options: { perClient?: number; global?: number
     }
     buckets.delete(key);
     buckets.set(key, bucket);
-    if (bucket.count > perClient) { response.status(429).json({ error: "MCP quote rate limit exceeded." }); return; }
+    if (bucket.count > perClient) { response.status(429).json({ error: "MCP public operation rate limit exceeded." }); return; }
     if (now - global.startedAt >= windowMs) global = { startedAt: now, count: 0 };
     global.count += quoteCalls;
-    if (global.count > globalLimit) { response.status(429).json({ error: "MCP quote rate limit exceeded." }); return; }
+    if (global.count > globalLimit) { response.status(429).json({ error: "MCP public operation rate limit exceeded." }); return; }
     next();
   };
 }

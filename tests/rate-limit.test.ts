@@ -77,6 +77,13 @@ describe("public MCP quote rate protection", () => {
     expect(await callBatch(port, ["get_neon_trade_quote", "get_neon_trade_quote", "get_neon_trade_quote"])).toBe(429);
   });
 
+  it("also limits new public wallet preparation and discovery work", async () => {
+    const port = await server();
+    expect(await call(port, "prepare_wallet_action")).toBe(200);
+    expect(await call(port, "discover_wallet_tokens")).toBe(200);
+    expect(await call(port, "discover_wallet_nfts")).toBe(429);
+  });
+
   it("keeps a separate global quote ceiling across client rotation", async () => {
     const port = await server();
     for (let index = 1; index <= 5; index += 1) expect(await call(port, "get_trade_quote", `198.51.100.${index}`)).toBe(200);

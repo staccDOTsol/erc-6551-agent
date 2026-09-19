@@ -25,10 +25,11 @@ import { StonkTradeService } from "../../src/services/trade.js";
 
 const OWNER = "0x1111111111111111111111111111111111111111";
 const TBA = "0x2222222222222222222222222222222222222222";
-const SELL = D.assets[1].address;
-const BUY = D.assets[2].address;
+const SELL = "0x6666666666666666666666666666666666666666" as const;
+const BUY = "0x7777777777777777777777777777777777777777" as const;
 const AMOUNT = 1000n;
 const ACCESS = "caller-signed-operation-access-token-0001";
+const BLOCK_HASH = `0x${"ab".repeat(32)}` as const;
 
 function harness(walletType: "eoa" | "ccff00-erc6551", nearExpiry = false) {
   const state: {
@@ -47,7 +48,8 @@ function harness(walletType: "eoa" | "ccff00-erc6551", nearExpiry = false) {
     simulateContract: vi.fn(async (request: object) => ({ request })),
     estimateContractGas: vi.fn().mockResolvedValue(50_000n),
     getTransaction: vi.fn(async () => state.transaction),
-    waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", blockNumber: 100n }),
+    waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", blockNumber: 100n, blockHash: BLOCK_HASH }),
+    getBlock: vi.fn().mockResolvedValue({ number: 100n, hash: BLOCK_HASH }),
   };
   const walletDriver = new Ccff00WalletDriver(publicClient as never, async () => ({
     tokenId: 9751n,

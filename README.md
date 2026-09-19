@@ -30,7 +30,7 @@ The repository name remains **`hempmillionaire/erc-6551-agent`**. This release f
 - **Noncustodial caller-owned signing** for CCFF00 trades: the agent prepares and simulates one exact unsigned step at a time; the caller signs and broadcasts locally; the agent verifies the mined transaction and advances.
 - **Parent EOA support** for caller-signed Neon trade steps.
 - **Canonical CCFF00 ERC-6551 wallet support** with outer `execute(target, value, calldata, 0)` envelopes.
-- **16 live MCP tools** on the official HoodStreet CCFF00 surface, including:
+- **23 MCP tools** on the Stage 2 CCFF00 surface, including:
   - `prepare_neon_trade` — next unsigned reset, approval, or swap step
   - `confirm_neon_trade` — verify a submitted hash and return the next step or final result
 - Adapter-isolated StonkBrokers tools for stock-token TBA workflows
@@ -41,7 +41,7 @@ The repository name remains **`hempmillionaire/erc-6551-agent`**. This release f
 
 Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. Only that adapter’s tool surface is registered.
 
-### CCFF00 / Neon (16 tools on the live HoodStreet agent)
+### CCFF00 / Neon (23 tools in the Stage 2 source)
 
 | Tool | Purpose |
 |---|---|
@@ -49,6 +49,13 @@ Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. O
 | `get_neon_assets` | Read native/ERC-20 assets for the selected parent or canonical Square wallet |
 | `get_neon_balances` | Read raw balances for the selected parent or canonical Square wallet |
 | `get_neon_activity` | Recent ERC-20 activity for the selected parent or canonical Square wallet |
+| `get_wallet_token` | Import and directly read any normal ERC-20 by contract address |
+| `discover_wallet_tokens` | Discover candidate ERC-20 holdings and directly verify balances |
+| `get_wallet_nft` | Import and directly verify an ERC-721 or ERC-1155 |
+| `discover_wallet_nfts` | Discover candidate NFTs and directly verify ownership/balances |
+| `prepare_wallet_action` | Prepare a caller-signed transfer or canonical WETH wrap/unwrap |
+| `confirm_wallet_action` | Match a local broadcast and verify direct asset postconditions |
+| `get_wallet_action_status` | Read an isolated wallet action status |
 | `get_neon_trade_quote` | Fully validated exact-input LI.FI/Fly quote |
 | `simulate_neon_trade` | Simulate exact approvals and swap via `execute(..., 0)` |
 | `prepare_neon_trade` | **Caller-signed:** prepare/simulate the next unsigned step |
@@ -91,6 +98,8 @@ The agent never asks for the caller’s private key and never broadcasts caller-
 
 The operation-access token isolates private service records; it is not wallet authorization and cannot sign or spend. Parent mode is rechecked against the parent wallet's current owner-wide CCFF00 balance before new holder-gated steps. Parent/Square asset, balance, and activity tools accept the same wallet-type selection and default to the canonical Square wallet for compatibility.
 
+Stage 2 open-wallet tools identify assets by Robinhood Chain ID plus contract address. ERC-20 and NFT discovery is candidate-only until direct contract reads verify balances or ownership. Transfers construct fixed native/ERC-20/ERC-721/ERC-1155 calldata internally and never accept arbitrary targets or calldata. Caller-signed transfers of the CCFF00 Square collection itself remain disabled because ownership-cycle safety cannot be enforced atomically; other directly verified ERC-721 collections remain supported. Native ETH trading uses explicit canonical WETH wrap/swap/unwrap steps through the existing validated route system; an unavailable provider route is reported as `no_supported_route` rather than making the token forbidden. No Stock Token geofence or eligibility policy is implemented.
+
 ## Architecture
 
 ```text
@@ -104,7 +113,7 @@ src/
   services/          Outer calls, approvals, execution, receipts, X
   security/          Raw-unit validation, HTTP auth, authorization
   state/             SQLite trade/operation ledgers and write coordinator
-  capabilities/      CCFF00 mint lifecycle
+  capabilities/      CCFF00 mint and open-wallet action lifecycles
   http/              Optional browser mint routes (disabled by default)
   lib/               Clients, JSON responses, secret-safe logging
 ```

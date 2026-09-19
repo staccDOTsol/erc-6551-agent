@@ -21,14 +21,15 @@ import { CCFF00_DEPLOYMENT as D } from "../../src/adapters/ccff00/deployment.js"
 
 const names = ["get_neon_wallet", "get_neon_assets", "get_neon_balances", "get_neon_activity", "get_neon_trade_quote", "simulate_neon_trade", "prepare_neon_trade", "confirm_neon_trade", "execute_neon_trade", "get_neon_trade_status", "post_neon_trade_to_x"];
 const mintNames = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "recover_ccff00_mint", "get_ccff00_mint_status"];
+const walletNames = ["get_wallet_token", "discover_wallet_tokens", "get_wallet_nft", "discover_wallet_nfts", "prepare_wallet_action", "confirm_wallet_action", "get_wallet_action_status"];
 
 describe("CCFF00 adapter surface and lock", () => {
-  it("preserves the nine Neon tools and adds only focused mint tools", async () => {
+  it("preserves Stage 1 tools and adds only focused open-wallet tools", async () => {
     const server = createMcpServer({ adapter: { id: "ccff00" } as never, trades: {} as never, mints: {} as never });
     const client = new Client({ name: "test", version: "1" });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(st), client.connect(ct)]);
-    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...names, ...mintNames].sort());
+    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...names, ...mintNames, ...walletNames].sort());
     await client.close(); await server.close();
   });
 
@@ -115,12 +116,38 @@ describe("CCFF00 adapter surface and lock", () => {
     const owner = "0x1111111111111111111111111111111111111111";
     const canonicalTba = "0x2222222222222222222222222222222222222222";
     let requestedUrl = "";
-    const publicClient = { readContract: vi.fn(async ({ functionName }: { functionName: string }) => functionName === "tradingEnabled" ? true : 10_000n) };
+    const publicClient = {
+      getCode: vi.fn().mockResolvedValue("0x1234"),
+      readContract: vi.fn(async ({ functionName }: { functionName: string }) => {
+        if (functionName === "tradingEnabled") return true;
+        if (functionName === "decimals") return 18;
+        if (functionName === "symbol") return "OPEN";
+        if (functionName === "name") return "Open Token";
+        if (functionName === "balanceOf") return 10_000n;
+        throw new Error(`unexpected ${functionName}`);
+      }),
+    };
     const fetcher = vi.fn(async (url: string) => { requestedUrl = url; return { ok: true, json: async () => ({}) }; });
     const adapter = new Ccff00Adapter(publicClient as never, { maxRaw: { AAPL: 10_000n }, maxSlippageBps: 100, allowedNestedTargets: new Set(), allowedNestedSelectors: new Set() } as never, {} as never, fetcher as never);
     vi.spyOn(adapter, "resolveAccount").mockResolvedValue({ tokenId: 9751n, owner, canonicalTba, deployed: true } as never);
     await expect(adapter.getQuote({ tokenId: "9751", walletType: "eoa", sellToken: D.assets[1].address, buyToken: D.assets[2].address, sellAmountRaw: "1000", maxSlippageBps: 100 })).rejects.toThrow();
     expect(new URL(requestedUrl).searchParams.get("fromAddress")).toBe(owner);
     expect(new URL(requestedUrl).searchParams.get("toAddress")).toBe(owner);
+  });
+
+  it("admits an arbitrary ERC-20 to route discovery and reports no_supported_route without forbidding the asset", async () => {
+    const owner = "0x1111111111111111111111111111111111111111";
+    const canonicalTba = "0x2222222222222222222222222222222222222222";
+    const arbitrarySell = "0x3333333333333333333333333333333333333333";
+    const arbitraryBuy = "0x4444444444444444444444444444444444444444";
+    const publicClient = {
+      getCode: vi.fn().mockResolvedValue("0x1234"),
+      readContract: vi.fn(async ({ functionName }: { functionName: string }) => functionName === "decimals" ? 6 : functionName === "balanceOf" ? 10_000n : functionName === "symbol" ? "AAPL" : functionName === "name" ? "Ticker Spoof Token" : true),
+    };
+    const fetcher = vi.fn().mockResolvedValue({ ok: false, status: 404 });
+    const adapter = new Ccff00Adapter(publicClient as never, { maxRaw: { AAPL: 1n }, maxSlippageBps: 100, allowedNestedTargets: new Set(), allowedNestedSelectors: new Set() } as never, {} as never, fetcher as never);
+    vi.spyOn(adapter, "resolveAccount").mockResolvedValue({ tokenId: 9751n, owner, canonicalTba, deployed: true } as never);
+    await expect(adapter.getQuote({ tokenId: "9751", walletType: "eoa", sellToken: arbitrarySell, buyToken: arbitraryBuy, sellAmountRaw: "1000", maxSlippageBps: 100 })).rejects.toThrow(/no_supported_route/i);
+    expect(fetcher).toHaveBeenCalledOnce();
   });
 });

@@ -62,6 +62,7 @@ export interface SimulatedExecution {
   envelope: ExecutionEnvelope;
   request: Record<string, unknown>;
   estimatedGas: bigint;
+  result?: unknown;
 }
 
 export interface WalletDriver {

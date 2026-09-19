@@ -21,15 +21,18 @@ import { parseRawAmount } from "../../security/amounts.js";
 import { ccff00TokenAbi, erc20Abi, lifiSwapAbi } from "./abis.js";
 import { CCFF00_DEPLOYMENT as D } from "./deployment.js";
 import { resolveNeonWallet } from "./wallet.js";
-import { findCcff00Asset, verifyCcff00Deployment, type VerifiedCcff00Deployment } from "./startup.js";
+import { verifyCcff00Deployment, type VerifiedCcff00Deployment } from "./startup.js";
 import { validateLifiQuote, type LifiQuote, type ValidatedQuote } from "./swap-policy.js";
 import { Ccff00WalletDriver } from "../../wallets/drivers/ccff00-erc6551.js";
 import { assertParentOwnsAnySquare } from "./membership.js";
 import { createOperationAccess, verifyOperationAccess } from "../../security/operation-access.js";
 import { ShortLivedDeduper } from "../../security/rate-limit.js";
+import { readErc20Asset } from "./assets.js";
 
 export interface PersistedCcff00Quote {
   request: { tokenId: string; tba: Address; controller: Address; canonicalTba: Address; walletType: "eoa" | "ccff00-erc6551"; sellToken: Address; buyToken: Address; sellAmountRaw: string; maxSlippageBps: number; quotedAt: number };
+  sellAsset: { symbol: string; address: Address; decimals: number };
+  buyAsset: { symbol: string; address: Address; decimals: number };
   raw: LifiQuote;
   operationAccessHash: string;
 }
@@ -40,6 +43,7 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
   readonly accountExecution = "execute" as const;
   readonly walletDriver: Ccff00WalletDriver;
   private readonly quoteDeduper = new ShortLivedDeduper<LifiQuote>();
+  private readonly assetCache = new Map<string, { symbol: string; address: Address; decimals: number }>();
   private verified?: VerifiedCcff00Deployment;
   constructor(readonly client: PublicClient, readonly config: AgentConfig, readonly ledger: SqliteTradeLedger, private readonly fetcher: typeof fetch = fetch) {
     this.walletDriver = new Ccff00WalletDriver(client);
@@ -68,7 +72,10 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
       deployed: wallet.deployed,
     };
   }
-  findTradeAsset(address: string) { return findCcff00Asset(address); }
+  findTradeAsset(address: string) {
+    const normalized = getAddress(address);
+    return this.assetCache.get(normalized.toLowerCase()) ?? D.assets.find((asset) => asset.address.toLowerCase() === normalized.toLowerCase()) ?? { symbol: normalized, address: normalized, decimals: 18 };
+  }
 
   async assertTradeWalletEligible(input: { tokenId: bigint; walletType: "eoa" | "ccff00-erc6551"; controller: Address; walletAddress: Address }): Promise<void> {
     if (input.walletType === "eoa") {
@@ -133,26 +140,32 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
         })()
       : await this.resolveTradeWallet(tokenId, walletType);
     if (walletType === "ccff00-erc6551" && !wallet.deployed) throw new Error("CCFF00 TBA is not activated; this adapter will not activate it automatically.");
-    const sell = findCcff00Asset(input.sellToken);
-    const buy = findCcff00Asset(input.buyToken);
-    if (sell.symbol === buy.symbol) throw new Error("Sell and buy tokens must differ.");
+    const sellAddress = getAddress(input.sellToken);
+    const buyAddress = getAddress(input.buyToken);
+    if (sellAddress.toLowerCase() === buyAddress.toLowerCase()) throw new Error("Sell and buy tokens must differ.");
+    const [sellRead, buyRead] = await Promise.all([readErc20Asset(this.client, sellAddress, wallet.walletAddress), readErc20Asset(this.client, buyAddress, wallet.walletAddress)]);
+    const sell = { symbol: sellRead.symbol ?? sellAddress, address: sellAddress, decimals: sellRead.decimals };
+    const buy = { symbol: buyRead.symbol ?? buyAddress, address: buyAddress, decimals: buyRead.decimals };
+    this.assetCache.set(sellAddress.toLowerCase(), sell);
+    this.assetCache.set(buyAddress.toLowerCase(), buy);
     await this.assertTradeAllowed(sell.address, buy.address);
-    const sellAmountRaw = parseRawAmount(input.sellAmountRaw, this.config.maxRaw[sell.symbol]);
+    const fixedSell = D.assets.find((asset) => asset.address.toLowerCase() === sell.address.toLowerCase());
+    const sellAmountRaw = parseRawAmount(input.sellAmountRaw, fixedSell ? this.config.maxRaw[fixedSell.symbol] : ((1n << 256n) - 1n));
     if (!Number.isInteger(input.maxSlippageBps) || input.maxSlippageBps > this.config.maxSlippageBps) throw new Error("Requested slippage exceeds the configured maximum.");
-    const balance = await this.client.readContract({ address: sell.address, abi: erc20Abi, functionName: "balanceOf", args: [wallet.walletAddress] });
+    const balance = BigInt(sellRead.balanceRaw);
     if (balance < sellAmountRaw) throw new Error("Trade wallet has insufficient source-token balance.");
     const params = new URLSearchParams({ fromChain: String(D.chainId), toChain: String(D.chainId), fromToken: sell.address, toToken: buy.address, fromAmount: sellAmountRaw.toString(), fromAddress: wallet.walletAddress, toAddress: wallet.walletAddress, slippage: String(input.maxSlippageBps / 10_000), allowExchanges: "fly" });
     const quoteUrl = `https://li.quest/v1/quote?${params}`;
     const raw = await this.quoteDeduper.getOrCreate(quoteUrl, async () => {
       const response = await this.fetcher(quoteUrl);
-      if (!response.ok) throw new Error(`LI.FI/Fly quote unavailable (${response.status}); no fallback route is permitted.`);
+      if (!response.ok) throw new Error(`no_supported_route: LI.FI/Fly returned no supported fully validated route (${response.status}).`);
       return response.json() as Promise<LifiQuote>;
     });
     const quotedAt = Date.now();
     const validated = validateLifiQuote({ tba: wallet.walletAddress, sellToken: getAddress(sell.address), buyToken: getAddress(buy.address), sellAmountRaw, maxSlippageBps: input.maxSlippageBps, quotedAt }, raw, this.routePolicy());
     const quoteId = randomUUID();
     const access = createOperationAccess();
-    const payload: PersistedCcff00Quote = { request: { tokenId: tokenId.toString(), tba: wallet.walletAddress, controller: wallet.controller, canonicalTba: wallet.canonicalTba, walletType, sellToken: validated.request.sellToken, buyToken: validated.request.buyToken, sellAmountRaw: sellAmountRaw.toString(), maxSlippageBps: input.maxSlippageBps, quotedAt }, raw, operationAccessHash: access.hash };
+    const payload: PersistedCcff00Quote = { request: { tokenId: tokenId.toString(), tba: wallet.walletAddress, controller: wallet.controller, canonicalTba: wallet.canonicalTba, walletType, sellToken: validated.request.sellToken, buyToken: validated.request.buyToken, sellAmountRaw: sellAmountRaw.toString(), maxSlippageBps: input.maxSlippageBps, quotedAt }, sellAsset: sell, buyAsset: buy, raw, operationAccessHash: access.hash };
     this.ledger.saveQuote({ id: quoteId, tokenId: tokenId.toString(), payload, expiresAt: validated.expiresAt });
     return { quoteId, operationAccessToken: access.token, tokenId: tokenId.toString(), walletType, walletAddress: wallet.walletAddress, controller: wallet.controller, canonicalTba: wallet.canonicalTba, tba: wallet.canonicalTba, sellToken: sell, buyToken: buy, sellAmountRaw: sellAmountRaw.toString(), estimatedOutputRaw: validated.estimatedOutputRaw.toString(), minimumOutputRaw: validated.minimumOutputRaw.toString(), expiresAt: validated.expiresAt };
   }
@@ -163,6 +176,8 @@ export class Ccff00Adapter implements ExecutableTradeAdapter {
   loadQuote(quoteId: string, now = Date.now()): { persisted: PersistedCcff00Quote; validated: ValidatedQuote } {
     const record = this.ledger.getFreshQuote(quoteId, now);
     const persisted = record.payload as PersistedCcff00Quote;
+    if (persisted.sellAsset) this.assetCache.set(persisted.sellAsset.address.toLowerCase(), persisted.sellAsset);
+    if (persisted.buyAsset) this.assetCache.set(persisted.buyAsset.address.toLowerCase(), persisted.buyAsset);
     const r = persisted.request;
     const validated = validateLifiQuote({ tba: r.tba, sellToken: r.sellToken, buyToken: r.buyToken, sellAmountRaw: BigInt(r.sellAmountRaw), maxSlippageBps: r.maxSlippageBps, quotedAt: r.quotedAt }, persisted.raw, this.routePolicy());
     return { persisted, validated };

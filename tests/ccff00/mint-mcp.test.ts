@@ -19,6 +19,7 @@ import { createMcpServer } from "../../src/mcp/server.js";
 
 const existing = ["get_neon_wallet", "get_neon_assets", "get_neon_balances", "get_neon_activity", "get_neon_trade_quote", "simulate_neon_trade", "prepare_neon_trade", "confirm_neon_trade", "execute_neon_trade", "get_neon_trade_status", "post_neon_trade_to_x"];
 const mint = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "recover_ccff00_mint", "get_ccff00_mint_status"];
+const wallet = ["get_wallet_token", "discover_wallet_tokens", "get_wallet_nft", "discover_wallet_nfts", "prepare_wallet_action", "confirm_wallet_action", "get_wallet_action_status"];
 
 async function withClient(context: any, run: (client: Client) => Promise<void>) {
   const server = createMcpServer(context);
@@ -31,7 +32,7 @@ async function withClient(context: any, run: (client: Client) => Promise<void>) 
 describe("CCFF00 mint MCP surface", () => {
   it("preserves all nine Neon tools and adds only the five mint lifecycle tools", async () => {
     await withClient({ adapter: { id: "ccff00" }, trades: {}, mints: {} }, async (client) => {
-      expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...existing, ...mint].sort());
+      expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...existing, ...mint, ...wallet].sort());
     });
   });
 

@@ -43,14 +43,21 @@ export class EoaWalletDriver implements WalletDriver {
   }
 
   async simulate(publicClient: PublicClient, envelope: ExecutionEnvelope): Promise<SimulatedExecution> {
+    if ((envelope.contractRequest as { raw?: boolean }).raw) {
+      const request = { account: envelope.from, to: envelope.to, data: envelope.calldata, value: envelope.value };
+      const result = await publicClient.call(request);
+      const estimatedGas = await publicClient.estimateGas(request);
+      return { envelope, request, estimatedGas, result: result.data };
+    }
     const simulation = await publicClient.simulateContract(envelope.contractRequest as never);
     const estimatedGas = await publicClient.estimateContractGas(simulation.request as never);
-    return { envelope, request: simulation.request as Record<string, unknown>, estimatedGas };
+    return { envelope, request: simulation.request as Record<string, unknown>, estimatedGas, result: simulation.result };
   }
 
   async submit(walletClient: Parameters<WalletDriver["submit"]>[0], controller: ControllerContext, simulation: SimulatedExecution) {
     if (controller.mode !== "agent-controlled" || !controller.signer) throw new Error("External signature is required for this wallet.");
     await this.verifyAuthorization(simulation.envelope.wallet, controller);
+    if ((simulation.envelope.contractRequest as { raw?: boolean }).raw) return walletClient.sendTransaction({ ...simulation.request, account: controller.signer } as never);
     return walletClient.writeContract({ ...simulation.request, account: controller.signer } as never);
   }
 }

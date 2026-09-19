@@ -196,7 +196,7 @@ export class SqliteTradeLedger {
   }
 
   markVerificationFailed(id: string, error: string): void {
-    this.db.prepare("UPDATE trades SET status='verification_failed', error=? WHERE id=? AND transaction_hash IS NOT NULL AND status IN ('submitted','confirmed')").run(error, id);
+    this.db.prepare("UPDATE trades SET status='verification_failed', error=? WHERE id=? AND transaction_hash IS NOT NULL AND status IN ('submitted','confirmed','balance_verified')").run(error, id);
   }
 
   markBalanceVerified(id: string, details: Record<string, string>): void {

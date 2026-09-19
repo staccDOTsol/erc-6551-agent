@@ -19,14 +19,17 @@ import type { Ccff00Adapter } from "../adapters/ccff00/adapter.js";
 import type { StonkTradeService } from "../services/trade.js";
 import { toolError, toolResult } from "../lib/json.js";
 import type { Ccff00MintCapability } from "../capabilities/ccff00/mint.js";
+import type { WalletCapability } from "../capabilities/ccff00/wallet.js";
 import type { Account } from "viem";
 
-export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService; mints?: Ccff00MintCapability; account?: Account }
+export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService; mints?: Ccff00MintCapability; wallets?: WalletCapability; account?: Account }
 const tokenId = z.string().regex(/^[1-9]\d*$/, "Token ID must be a positive digits-only string.");
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const uuid = z.string().uuid();
 const operationAccessToken = z.string().min(32).max(200);
 const walletType = z.enum(["eoa", "ccff00-erc6551"]);
+const assetTokenId = z.string().regex(/^\d+$/, "Asset token ID must be a digits-only string.");
+const rawAmount = z.string().regex(/^[1-9]\d*$/, "Amount must be a positive digits-only raw-unit string.");
 const quoteSchema = { tokenId, sellToken: address, buyToken: address, sellAmountRaw: z.string().regex(/^[1-9]\d*$/), maxSlippageBps: z.number().int().min(1).max(500) };
 const ccffQuoteSchema = { ...quoteSchema, walletType: walletType.optional() };
 function guarded<T extends Record<string, unknown>>(handler: (input: T) => Promise<unknown>) {
@@ -41,6 +44,34 @@ export function createMcpServer(context: McpContext): McpServer {
     server.registerTool("get_neon_assets", { description: "Read the selected parent or canonical Neon wallet's native and approved ERC-20 assets plus the live CCFF00 trading lock.", inputSchema: { tokenId, walletType: walletType.optional() } }, guarded(async ({ tokenId, walletType }) => adapter.getAssets(BigInt(tokenId), walletType ?? "ccff00-erc6551")));
     server.registerTool("get_neon_balances", { description: "Read raw balances for the selected parent or canonical Neon wallet.", inputSchema: { tokenId, walletType: walletType.optional() } }, guarded(async ({ tokenId, walletType }) => ({ tokenId, walletType: walletType ?? "ccff00-erc6551", tradingEnabled: await adapter.tradingEnabled(), balances: await adapter.getBalances(BigInt(tokenId), walletType ?? "ccff00-erc6551") })));
     server.registerTool("get_neon_activity", { description: "Read recent ERC-20 activity for the selected parent or canonical Neon wallet through Blockscout.", inputSchema: { tokenId, walletType: walletType.optional() } }, guarded(async ({ tokenId, walletType }) => adapter.getActivity(BigInt(tokenId), walletType ?? "ccff00-erc6551")));
+    server.registerTool("get_wallet_token", { description: "Import and directly read any normal Robinhood Chain ERC-20 by contract address for the selected parent or Square wallet.", inputSchema: { tokenId, walletType, tokenAddress: address } }, guarded(async (input) => {
+      if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
+      return context.wallets.getToken({ ccff00TokenId: input.tokenId, walletType: input.walletType, tokenAddress: input.tokenAddress });
+    }));
+    server.registerTool("discover_wallet_tokens", { description: "Discover ERC-20 candidates and directly verify current balances for the selected wallet.", inputSchema: { tokenId, walletType } }, guarded(async (input) => {
+      if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
+      return context.wallets.discoverTokens({ ccff00TokenId: input.tokenId, walletType: input.walletType });
+    }));
+    server.registerTool("get_wallet_nft", { description: "Import and directly verify an ERC-721 or ERC-1155 by collection and token ID.", inputSchema: { tokenId, walletType, standard: z.enum(["ERC-721", "ERC-1155"]), collection: address, assetTokenId } }, guarded(async (input) => {
+      if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
+      return context.wallets.getNft({ ccff00TokenId: input.tokenId, walletType: input.walletType, standard: input.standard, collection: input.collection, assetTokenId: input.assetTokenId });
+    }));
+    server.registerTool("discover_wallet_nfts", { description: "Discover NFT candidates and directly verify ERC-721 ownership or ERC-1155 balances.", inputSchema: { tokenId, walletType } }, guarded(async (input) => {
+      if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
+      return context.wallets.discoverNfts({ ccff00TokenId: input.tokenId, walletType: input.walletType });
+    }));
+    server.registerTool("prepare_wallet_action", { description: "Prepare and fully simulate one caller-signed native/ERC-20/ERC-721/ERC-1155 transfer or canonical WETH wrap/unwrap.", inputSchema: { tokenId, walletType, action: z.enum(["transfer", "wrap", "unwrap"]), standard: z.enum(["native", "ERC-20", "ERC-721", "ERC-1155"]).optional(), contract: address.optional(), assetTokenId: assetTokenId.optional(), amountRaw: rawAmount.optional(), recipient: address.optional(), acknowledgeControlTransfer: z.boolean().optional() } }, guarded(async (input) => {
+      if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
+      return context.wallets.prepare({ ccff00TokenId: input.tokenId, walletType: input.walletType, action: input.action, standard: input.standard, contract: input.contract, assetTokenId: input.assetTokenId, amountRaw: input.amountRaw ?? (input.standard === "ERC-721" ? "1" : ""), recipient: input.recipient, acknowledgeControlTransfer: input.acknowledgeControlTransfer });
+    }));
+    server.registerTool("confirm_wallet_action", { description: "Match and reconcile a locally broadcast wallet action, then verify direct asset postconditions.", inputSchema: { operationId: uuid, operationAccessToken, transactionHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) } }, guarded(async ({ operationId, operationAccessToken, transactionHash }) => {
+      if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
+      return context.wallets.confirm({ operationId, operationAccessToken, transactionHash: transactionHash as `0x${string}` });
+    }));
+    server.registerTool("get_wallet_action_status", { description: "Read one isolated wallet action status without side effects.", inputSchema: { operationIdOrHash: z.string().min(1).max(100), operationAccessToken } }, guarded(async ({ operationIdOrHash, operationAccessToken }) => {
+      if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
+      return context.wallets.status(operationIdOrHash, operationAccessToken);
+    }));
     server.registerTool("get_neon_trade_quote", { description: "Request a fully validated exact-input LI.FI/Fly quote. CCFF00 routes fail closed while trading is locked.", inputSchema: ccffQuoteSchema }, guarded(async (input) => adapter.getQuote(input)));
     server.registerTool("simulate_neon_trade", { description: "Simulate the exact selected parent or Square-wallet approval and swap envelopes.", inputSchema: { quoteId: uuid, operationAccessToken } }, guarded(async ({ quoteId, operationAccessToken }) => context.trades.simulate(quoteId, operationAccessToken)));
     server.registerTool("prepare_neon_trade", { description: "Prepare and simulate the next caller-signed CCFF00 trade step without broadcasting. Returns one exact unsigned reset, approval, or swap transaction.", inputSchema: { quoteId: uuid, operationAccessToken } }, guarded(async ({ quoteId, operationAccessToken }) => context.trades.prepareExternal(quoteId, operationAccessToken)));

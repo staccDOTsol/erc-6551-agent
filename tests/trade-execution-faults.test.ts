@@ -36,6 +36,7 @@ const buy = D.stocks[1].address;
 const approvalHash = `0x${"11".repeat(32)}` as Hash;
 const swapHash = `0x${"22".repeat(32)}` as Hash;
 const cleanupHash = `0x${"33".repeat(32)}` as Hash;
+const blockHash = `0x${"ab".repeat(32)}` as Hash;
 
 interface HarnessOptions {
   statePath?: string;
@@ -103,9 +104,10 @@ function harness(options: HarnessOptions = {}) {
       if (hash === cleanupHash && options.cleanupReceiptError) throw options.cleanupReceiptError;
       if (hash === swapHash && options.swapReceiptError) throw options.swapReceiptError;
       if (hash === swapHash) swapReceiptConfirmed = true;
-      return { status: "success", blockNumber: hash === swapHash ? 200n : 199n };
+      return { status: "success", blockNumber: hash === swapHash ? 200n : 199n, blockHash };
     }),
-    getTransactionReceipt: vi.fn(async () => ({ status: "success", blockNumber: 200n })),
+    getTransactionReceipt: vi.fn(async () => ({ status: "success", blockNumber: 200n, blockHash })),
+    getBlock: vi.fn(async ({ blockNumber }: { blockNumber: bigint }) => ({ number: blockNumber, hash: blockHash })),
   };
   const walletClient = {
     writeContract: vi.fn(async (request: { args: readonly [Address, bigint, Hex] }) => {

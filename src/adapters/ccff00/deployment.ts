@@ -21,6 +21,7 @@ export const CCFF00_DEPLOYMENT = {
   explorerUrl: "https://robinhoodchain.blockscout.com",
   nft: "0x505A22Ffed8d37ebE580FfD98d2Cdb0021189146" as Address,
   token: "0x73CB777311Dc5e464C53Ddafb4496Fd87fE0eC97" as Address,
+  weth: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73" as Address,
   registry: "0x000000006551c19487814612e58FE06813775758" as Address,
   accountImplementation: "0x03dA8C9df253a4401b08629a6F50E4c4E8e248cC" as Address,
   accountSalt: "0x448cc5ed5a52db42393a3d48476af932464724d8262648ad18b66d2ffef1a8e0" as Hex,

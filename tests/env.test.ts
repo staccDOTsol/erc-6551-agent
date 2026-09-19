@@ -35,6 +35,18 @@ describe("runtime modes", () => {
   it("enables browser mint HTTP routes only through the explicit flag", () => {
     expect(loadConfig({ STONK_MODE: "readonly", HOODSTREET_BROWSER_MINT_API_ENABLED: "true" }).browserMintApiEnabled).toBe(true);
   });
+  it("never imports or falls back to website Alchemy configuration", () => {
+    const config = loadConfig({
+      AGENT_ADAPTER: "ccff00",
+      AGENT_MODE: "readonly",
+      AGENT_RPC_URL: "https://agent-rpc.example",
+      VITE_ALCHEMY_RPC_URL: "https://website-alchemy.example",
+      ALCHEMY_API_KEY: "website-secret",
+      NEXT_PUBLIC_ALCHEMY_RPC_URL: "https://website-alchemy-next.example",
+    });
+    expect(config.rpcUrl).toBe("https://agent-rpc.example");
+    expect(JSON.stringify(config, (_key, value) => typeof value === "bigint" ? value.toString() : value)).not.toMatch(/alchemy|website-secret/i);
+  });
   it("rejects invalid raw trade limits", () => {
     expect(() => loadConfig({ STONK_MODE: "readonly", STONK_MAX_RAW_AAPL: "1e9" })).toThrow();
   });

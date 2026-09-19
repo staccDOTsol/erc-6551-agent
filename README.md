@@ -106,6 +106,8 @@ Stage 2 open-wallet tools identify assets by Robinhood Chain ID plus contract ad
 
 Stage 3 adds a reusable, profile-gated third-party mint framework for public payable, Merkle allowlist, signed authorization, GTD/FCFS, and officially automation-permitted queue flows. Profiles pin chain, collection, mint target, implementation hash, exact method, price, timing, limits, recipient policy, and eligibility rules. Agent-supplied proofs, authorizations, allocations, queue tickets, and addresses remain untrusted until validated. The default production registry is intentionally empty: no real collection is claimed supported until a reviewed profile is added. The original CCFF00 public mint tools remain separate and unchanged.
 
+The primary integration model is **external-agent supplied identifiers and action data**. External agents discover tokens, NFTs, mints, prices, liquidity, and future marketplace opportunities using their own tools/providers, then pass concrete identifiers and typed evidence to this MCP. Explicit ERC-20, ERC-721, ERC-1155, swap, ETH/WETH, and registered-mint paths validate authoritative onchain facts through the agent's own RPC and do not require Blockscout. Blockscout discovery/activity tools remain optional conveniences only. See [`docs/EXTERNAL-AGENT-DATA-BOUNDARY.md`](docs/EXTERNAL-AGENT-DATA-BOUNDARY.md).
+
 ## Architecture
 
 ```text

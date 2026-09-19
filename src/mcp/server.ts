@@ -45,12 +45,12 @@ export function createMcpServer(context: McpContext): McpServer {
     server.registerTool("get_neon_wallet", { description: "Resolve and independently verify a CCFF00 NFT's canonical ERC-6551 wallet.", inputSchema: { tokenId } }, guarded(async ({ tokenId }) => adapter.resolveAccount(BigInt(tokenId))));
     server.registerTool("get_neon_assets", { description: "Read the selected parent or canonical Neon wallet's native and approved ERC-20 assets plus the live CCFF00 trading lock.", inputSchema: { tokenId, walletType: walletType.optional() } }, guarded(async ({ tokenId, walletType }) => adapter.getAssets(BigInt(tokenId), walletType ?? "ccff00-erc6551")));
     server.registerTool("get_neon_balances", { description: "Read raw balances for the selected parent or canonical Neon wallet.", inputSchema: { tokenId, walletType: walletType.optional() } }, guarded(async ({ tokenId, walletType }) => ({ tokenId, walletType: walletType ?? "ccff00-erc6551", tradingEnabled: await adapter.tradingEnabled(), balances: await adapter.getBalances(BigInt(tokenId), walletType ?? "ccff00-erc6551") })));
-    server.registerTool("get_neon_activity", { description: "Read recent ERC-20 activity for the selected parent or canonical Neon wallet through Blockscout.", inputSchema: { tokenId, walletType: walletType.optional() } }, guarded(async ({ tokenId, walletType }) => adapter.getActivity(BigInt(tokenId), walletType ?? "ccff00-erc6551")));
+    server.registerTool("get_neon_activity", { description: "Optional Blockscout convenience: read recent ERC-20 activity. Explicit wallet actions do not depend on this tool.", inputSchema: { tokenId, walletType: walletType.optional() } }, guarded(async ({ tokenId, walletType }) => adapter.getActivity(BigInt(tokenId), walletType ?? "ccff00-erc6551")));
     server.registerTool("get_wallet_token", { description: "Import and directly read any normal Robinhood Chain ERC-20 by contract address for the selected parent or Square wallet.", inputSchema: { tokenId, walletType, tokenAddress: address } }, guarded(async (input) => {
       if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
       return context.wallets.getToken({ ccff00TokenId: input.tokenId, walletType: input.walletType, tokenAddress: input.tokenAddress });
     }));
-    server.registerTool("discover_wallet_tokens", { description: "Discover ERC-20 candidates and directly verify current balances for the selected wallet.", inputSchema: { tokenId, walletType } }, guarded(async (input) => {
+    server.registerTool("discover_wallet_tokens", { description: "Optional Blockscout convenience: discover ERC-20 candidates and directly verify balances. Prefer explicit contract input when supplied by the external agent.", inputSchema: { tokenId, walletType } }, guarded(async (input) => {
       if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
       return context.wallets.discoverTokens({ ccff00TokenId: input.tokenId, walletType: input.walletType });
     }));
@@ -58,7 +58,7 @@ export function createMcpServer(context: McpContext): McpServer {
       if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
       return context.wallets.getNft({ ccff00TokenId: input.tokenId, walletType: input.walletType, standard: input.standard, collection: input.collection, assetTokenId: input.assetTokenId });
     }));
-    server.registerTool("discover_wallet_nfts", { description: "Discover NFT candidates and directly verify ERC-721 ownership or ERC-1155 balances.", inputSchema: { tokenId, walletType } }, guarded(async (input) => {
+    server.registerTool("discover_wallet_nfts", { description: "Optional Blockscout convenience: discover NFT candidates and directly verify holdings. Prefer explicit collection and token ID input.", inputSchema: { tokenId, walletType } }, guarded(async (input) => {
       if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
       return context.wallets.discoverNfts({ ccff00TokenId: input.tokenId, walletType: input.walletType });
     }));

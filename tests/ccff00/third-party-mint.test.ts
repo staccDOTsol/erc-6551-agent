@@ -60,6 +60,13 @@ function harness(p: MintProfile = profile()) {
 const request = { profileId: "mock-public", chainId: 4663 as const, collection: COLLECTION, mintTarget: TARGET, ccff00TokenId: "9751", walletType: "eoa" as const, quantity: "1", recipient: OWNER, phase: "public", paymentRaw: "100" };
 
 describe("third-party caller-signed mint capability", () => {
+  it("prepares an explicit registered mint without Blockscout or any indexer", async () => {
+    const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("indexers offline"));
+    await expect(harness().capability.prepare(request)).resolves.toMatchObject({ status: "prepared" });
+    expect(network).not.toHaveBeenCalled();
+    network.mockRestore();
+  });
+
   it("prepares public payable parent mint with exact target, price, recipient, and expiry", async () => {
     const result = await harness().capability.prepare(request);
     expect(result).toMatchObject({ status: "prepared", walletType: "eoa", executionAddress: OWNER, paymentSource: OWNER, gasPayer: OWNER });

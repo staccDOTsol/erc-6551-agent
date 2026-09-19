@@ -131,6 +131,15 @@ describe("caller-signed CCFF00 trades", () => {
     expect(adapter.getQuote).toHaveBeenCalledWith(expect.objectContaining({ walletType: "eoa", parentAddress: OWNER, canonicalTba: TBA }));
   });
 
+  it("prepares an explicit ERC-20 swap without invoking Blockscout discovery", async () => {
+    const h = harness("eoa");
+    const discovery = vi.fn().mockRejectedValue(new Error("Blockscout offline"));
+    (h.adapter as any).getActivity = discovery;
+    h.state.allowance = AMOUNT;
+    await expect(h.service.prepareExternal("quote-parent", ACCESS)).resolves.toMatchObject({ step: "swap", transaction: { from: OWNER } });
+    expect(discovery).not.toHaveBeenCalled();
+  });
+
   it("returns a direct unsigned approval for a parent EOA", async () => {
     const { service } = harness("eoa");
     const prepared = await service.prepareExternal("quote-eoa", ACCESS);

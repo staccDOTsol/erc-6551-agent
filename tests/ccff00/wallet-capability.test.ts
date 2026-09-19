@@ -20,7 +20,7 @@ const NFT = "0x4444444444444444444444444444444444444444";
 const RECIPIENT = "0x5555555555555555555555555555555555555555";
 const BLOCK_HASH = `0x${"ab".repeat(32)}` as const;
 
-function harness(simulationError?: Error) {
+function harness(simulationError?: Error, discoveryFetcher?: typeof fetch) {
   const records = new Map<string, any>();
   const state = { allowance: 0n, transaction: undefined as any };
   const publicClient = {
@@ -60,11 +60,23 @@ function harness(simulationError?: Error) {
     get: vi.fn((id: string) => { const r = [...records.values()].find((x) => x.id === id || x.transactionHash === id); if (!r) throw new Error("Wallet operation not found."); return r; }),
     transition: vi.fn((id: string, expected: string[], status: string, patch: any = {}, notExpiredAt?: number) => { const r = records.get(id); if (!r || !expected.includes(r.status) || (notExpiredAt !== undefined && r.expiresAt < notExpiredAt)) return false; records.set(id, { ...r, ...patch, status }); return true; }),
   };
-  const capability = new WalletCapability({ publicClient: publicClient as never, adapter: adapter as never, store: store as never, confirmations: 1 });
+  const capability = new WalletCapability({ publicClient: publicClient as never, adapter: adapter as never, store: store as never, confirmations: 1, fetcher: discoveryFetcher });
   return { capability, publicClient, adapter, store, records, state };
 }
 
 describe("open CCFF00 wallet execution capability", () => {
+  it("keeps explicit ERC-20/ERC-721/ERC-1155 reads and sends available when discovery is offline", async () => {
+    const offline = vi.fn(async () => { throw new Error("Blockscout offline"); }) as never;
+    const h = harness(undefined, offline);
+    await expect(h.capability.discoverTokens({ ccff00TokenId: "9751", walletType: "eoa" })).rejects.toThrow(/offline/i);
+    await expect(h.capability.getToken({ ccff00TokenId: "9751", walletType: "eoa", tokenAddress: TOKEN })).resolves.toMatchObject({ asset: { address: TOKEN, balanceRaw: "10000" } });
+    await expect(h.capability.getNft({ ccff00TokenId: "9751", walletType: "eoa", standard: "ERC-721", collection: NFT, assetTokenId: "9" })).resolves.toMatchObject({ asset: { owned: true } });
+    await expect(h.capability.getNft({ ccff00TokenId: "9751", walletType: "eoa", standard: "ERC-1155", collection: NFT, assetTokenId: "9" })).resolves.toMatchObject({ asset: { owned: true } });
+    await expect(h.capability.prepare({ ccff00TokenId: "9751", walletType: "eoa", action: "transfer", standard: "ERC-20", contract: TOKEN, amountRaw: "1", recipient: RECIPIENT })).resolves.toMatchObject({ status: "prepared" });
+    await expect(h.capability.prepare({ ccff00TokenId: "9751", walletType: "eoa", action: "transfer", standard: "ERC-721", contract: NFT, assetTokenId: "9", recipient: RECIPIENT })).resolves.toMatchObject({ status: "prepared" });
+    await expect(h.capability.prepare({ ccff00TokenId: "9751", walletType: "eoa", action: "transfer", standard: "ERC-1155", contract: NFT, assetTokenId: "9", amountRaw: "1", recipient: RECIPIENT })).resolves.toMatchObject({ status: "prepared" });
+    expect(offline).toHaveBeenCalledOnce();
+  });
   it("prepares a parent ERC-20 send as a direct caller-signed transaction", async () => {
     const { capability } = harness();
     const result = await capability.prepare({ ccff00TokenId: "9751", walletType: "eoa", action: "transfer", standard: "ERC-20", contract: TOKEN, amountRaw: "100", recipient: RECIPIENT });

@@ -41,7 +41,7 @@ The repository name remains **`hempmillionaire/erc-6551-agent`**. This release f
 
 Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. Only that adapter’s tool surface is registered.
 
-### CCFF00 / Neon (23 tools in the Stage 2 source)
+### CCFF00 / Neon (27 tools in the Stage 3 source)
 
 | Tool | Purpose |
 |---|---|
@@ -56,6 +56,10 @@ Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. O
 | `prepare_wallet_action` | Prepare a caller-signed transfer or canonical WETH wrap/unwrap |
 | `confirm_wallet_action` | Match a local broadcast and verify direct asset postconditions |
 | `get_wallet_action_status` | Read an isolated wallet action status |
+| `list_nft_mint_profiles` | List explicitly registered and reviewed third-party mint profiles |
+| `prepare_nft_mint` | Validate, construct, and simulate an exact caller-signed parent/Square mint |
+| `confirm_nft_mint` | Match a submitted mint and verify canonical receipt plus resulting NFT ownership/balance |
+| `get_nft_mint_status` | Read/reconcile an isolated third-party mint operation |
 | `get_neon_trade_quote` | Fully validated exact-input LI.FI/Fly quote |
 | `simulate_neon_trade` | Simulate exact approvals and swap via `execute(..., 0)` |
 | `prepare_neon_trade` | **Caller-signed:** prepare/simulate the next unsigned step |
@@ -99,6 +103,8 @@ The agent never asks for the caller’s private key and never broadcasts caller-
 The operation-access token isolates private service records; it is not wallet authorization and cannot sign or spend. Parent mode is rechecked against the parent wallet's current owner-wide CCFF00 balance before new holder-gated steps. Parent/Square asset, balance, and activity tools accept the same wallet-type selection and default to the canonical Square wallet for compatibility.
 
 Stage 2 open-wallet tools identify assets by Robinhood Chain ID plus contract address. ERC-20 and NFT discovery is candidate-only until direct contract reads verify balances or ownership. Transfers construct fixed native/ERC-20/ERC-721/ERC-1155 calldata internally and never accept arbitrary targets or calldata. Caller-signed transfers of the CCFF00 Square collection itself remain disabled because ownership-cycle safety cannot be enforced atomically; other directly verified ERC-721 collections remain supported. Native ETH trading uses explicit canonical WETH wrap/swap/unwrap steps through the existing validated route system; an unavailable provider route is reported as `no_supported_route` rather than making the token forbidden. No Stock Token geofence or eligibility policy is implemented.
+
+Stage 3 adds a reusable, profile-gated third-party mint framework for public payable, Merkle allowlist, signed authorization, GTD/FCFS, and officially automation-permitted queue flows. Profiles pin chain, collection, mint target, implementation hash, exact method, price, timing, limits, recipient policy, and eligibility rules. Agent-supplied proofs, authorizations, allocations, queue tickets, and addresses remain untrusted until validated. The default production registry is intentionally empty: no real collection is claimed supported until a reviewed profile is added. The original CCFF00 public mint tools remain separate and unchanged.
 
 ## Architecture
 

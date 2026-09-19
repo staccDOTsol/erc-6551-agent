@@ -22,6 +22,7 @@ import { CCFF00_DEPLOYMENT as D } from "../../src/adapters/ccff00/deployment.js"
 const names = ["get_neon_wallet", "get_neon_assets", "get_neon_balances", "get_neon_activity", "get_neon_trade_quote", "simulate_neon_trade", "prepare_neon_trade", "confirm_neon_trade", "execute_neon_trade", "get_neon_trade_status", "post_neon_trade_to_x"];
 const mintNames = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "recover_ccff00_mint", "get_ccff00_mint_status"];
 const walletNames = ["get_wallet_token", "discover_wallet_tokens", "get_wallet_nft", "discover_wallet_nfts", "prepare_wallet_action", "confirm_wallet_action", "get_wallet_action_status"];
+const thirdPartyMintNames = ["list_nft_mint_profiles", "prepare_nft_mint", "confirm_nft_mint", "get_nft_mint_status"];
 
 describe("CCFF00 adapter surface and lock", () => {
   it("preserves Stage 1 tools and adds only focused open-wallet tools", async () => {
@@ -29,7 +30,7 @@ describe("CCFF00 adapter surface and lock", () => {
     const client = new Client({ name: "test", version: "1" });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(st), client.connect(ct)]);
-    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...names, ...mintNames, ...walletNames].sort());
+    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...names, ...mintNames, ...walletNames, ...thirdPartyMintNames].sort());
     await client.close(); await server.close();
   });
 

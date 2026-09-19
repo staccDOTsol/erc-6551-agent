@@ -20,9 +20,11 @@ import type { StonkTradeService } from "../services/trade.js";
 import { toolError, toolResult } from "../lib/json.js";
 import type { Ccff00MintCapability } from "../capabilities/ccff00/mint.js";
 import type { WalletCapability } from "../capabilities/ccff00/wallet.js";
+import type { ThirdPartyMintCapability } from "../capabilities/nft/mint.js";
+import type { MintProfileRegistry } from "../integrations/mint/registry.js";
 import type { Account } from "viem";
 
-export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService; mints?: Ccff00MintCapability; wallets?: WalletCapability; account?: Account }
+export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService; mints?: Ccff00MintCapability; wallets?: WalletCapability; mintProfiles?: MintProfileRegistry; thirdPartyMints?: ThirdPartyMintCapability; account?: Account }
 const tokenId = z.string().regex(/^[1-9]\d*$/, "Token ID must be a positive digits-only string.");
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const uuid = z.string().uuid();
@@ -71,6 +73,20 @@ export function createMcpServer(context: McpContext): McpServer {
     server.registerTool("get_wallet_action_status", { description: "Read one isolated wallet action status without side effects.", inputSchema: { operationIdOrHash: z.string().min(1).max(100), operationAccessToken } }, guarded(async ({ operationIdOrHash, operationAccessToken }) => {
       if (!context.wallets) throw new Error("Open wallet capabilities are unavailable.");
       return context.wallets.status(operationIdOrHash, operationAccessToken);
+    }));
+    server.registerTool("list_nft_mint_profiles", { description: "List explicitly reviewed third-party NFT mint profiles registered on this host.", inputSchema: {} }, guarded(async () => ({ profiles: (context.mintProfiles?.list() ?? []).map((profile) => ({ id: profile.id, chainId: profile.chainId, collection: profile.collection, mintTarget: profile.mintTarget, standard: profile.standard, profile: profile.profile, startTime: profile.startTime, endTime: profile.endTime, automationAllowed: profile.automationAllowed })) })));
+    const mintAuthorization = z.object({ deadline: z.number().int().positive(), nonce: z.string().regex(/^0x[0-9a-fA-F]{64}$/), signature: z.string().regex(/^0x[0-9a-fA-F]+$/) });
+    server.registerTool("prepare_nft_mint", { description: "Validate one registered legitimate mint profile, construct and fully simulate an exact caller-signed parent or Square mint. Never accepts arbitrary calldata.", inputSchema: { profileId: z.string().min(1).max(100), chainId: z.literal(4663), collection: address, mintTarget: address, tokenId, walletType, quantity: rawAmount, recipient: address, phase: z.string().min(1).max(64), paymentRaw: rawAmount, allocation: rawAmount.optional(), proof: z.array(z.string().regex(/^0x[0-9a-fA-F]{64}$/)).max(64).optional(), authorization: mintAuthorization.optional(), queueTicket: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional() } }, guarded(async (input) => {
+      if (!context.thirdPartyMints) throw new Error("Third-party NFT mint capability is unavailable.");
+      return context.thirdPartyMints.prepare({ profileId: input.profileId, chainId: input.chainId, collection: input.collection, mintTarget: input.mintTarget, ccff00TokenId: input.tokenId, walletType: input.walletType, quantity: input.quantity, recipient: input.recipient, phase: input.phase, paymentRaw: input.paymentRaw, allocation: input.allocation, proof: input.proof as `0x${string}`[] | undefined, authorization: input.authorization as any, queueTicket: input.queueTicket as `0x${string}` | undefined });
+    }));
+    server.registerTool("confirm_nft_mint", { description: "Match a locally broadcast registered-profile mint and verify canonical receipt plus resulting NFT ownership/balance.", inputSchema: { operationId: uuid, operationAccessToken, transactionHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) } }, guarded(async (input) => {
+      if (!context.thirdPartyMints) throw new Error("Third-party NFT mint capability is unavailable.");
+      return context.thirdPartyMints.confirm({ ...input, transactionHash: input.transactionHash as `0x${string}` });
+    }));
+    server.registerTool("get_nft_mint_status", { description: "Read one isolated third-party mint status and reconcile receipt canonicality without preparing another mint.", inputSchema: { operationIdOrHash: z.string().min(1).max(100), operationAccessToken } }, guarded(async (input) => {
+      if (!context.thirdPartyMints) throw new Error("Third-party NFT mint capability is unavailable.");
+      return context.thirdPartyMints.status(input.operationIdOrHash, input.operationAccessToken);
     }));
     server.registerTool("get_neon_trade_quote", { description: "Request a fully validated exact-input LI.FI/Fly quote. CCFF00 routes fail closed while trading is locked.", inputSchema: ccffQuoteSchema }, guarded(async (input) => adapter.getQuote(input)));
     server.registerTool("simulate_neon_trade", { description: "Simulate the exact selected parent or Square-wallet approval and swap envelopes.", inputSchema: { quoteId: uuid, operationAccessToken } }, guarded(async ({ quoteId, operationAccessToken }) => context.trades.simulate(quoteId, operationAccessToken)));

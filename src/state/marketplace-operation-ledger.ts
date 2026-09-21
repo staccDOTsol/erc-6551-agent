@@ -1,0 +1,10 @@
+/* HoodStreet Agent - Apache-2.0 */
+import { DatabaseSync } from "node:sqlite";
+import type { MarketplaceRecord, MarketplaceStore } from "../capabilities/nft/marketplace.js";
+export class SqliteMarketplaceOperationLedger implements MarketplaceStore {
+ private readonly db:DatabaseSync;
+ constructor(path:string){this.db=new DatabaseSync(path);this.db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS marketplace_operations (id TEXT PRIMARY KEY, transaction_hash TEXT UNIQUE, status TEXT NOT NULL, expires_at INTEGER NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL)")}
+ create(r:MarketplaceRecord){this.db.prepare("INSERT INTO marketplace_operations(id,transaction_hash,status,expires_at,data_json,updated_at) VALUES(?,?,?,?,?,?)").run(r.id,r.transactionHash??null,r.status,r.expiresAt,JSON.stringify(r),Date.now())}
+ get(idOrHash:string){const row=this.db.prepare("SELECT data_json FROM marketplace_operations WHERE id=? OR transaction_hash=?").get(idOrHash,idOrHash) as {data_json:string}|undefined;if(!row)throw new Error("Marketplace operation not found.");return JSON.parse(row.data_json) as MarketplaceRecord}
+ transition(id:string,expected:string[],status:string,patch:Partial<MarketplaceRecord>={},notExpiredAt?:number){if(!expected.length)return false;this.db.exec("BEGIN IMMEDIATE");try{const r=this.get(id);if(!expected.includes(r.status)||(notExpiredAt!==undefined&&r.expiresAt<notExpiredAt)){this.db.exec("ROLLBACK");return false}const next={...r,...patch,status};const placeholders=expected.map(()=>"?").join(",");const result=this.db.prepare(`UPDATE marketplace_operations SET transaction_hash=?,status=?,data_json=?,updated_at=? WHERE id=? AND status IN (${placeholders})${notExpiredAt===undefined?"":" AND expires_at >= ?"}`).run(next.transactionHash??null,status,JSON.stringify(next),Date.now(),id,...expected,...(notExpiredAt===undefined?[]:[notExpiredAt]));if(Number(result.changes)!==1){this.db.exec("ROLLBACK");return false}this.db.exec("COMMIT");return true}catch(e){this.db.exec("ROLLBACK");throw e}}
+}

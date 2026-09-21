@@ -41,7 +41,7 @@ The repository name remains **`hempmillionaire/erc-6551-agent`**. This release f
 
 Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. Only that adapter’s tool surface is registered.
 
-### CCFF00 / Neon (27 tools in the Stage 3 source)
+### CCFF00 / Neon (33 tools in the Stage 4 source)
 
 | Tool | Purpose |
 |---|---|
@@ -59,7 +59,13 @@ Select an adapter with `AGENT_ADAPTER=ccff00` or `AGENT_ADAPTER=stonkbrokers`. O
 | `list_nft_mint_profiles` | List explicitly registered and reviewed third-party mint profiles |
 | `prepare_nft_mint` | Validate, construct, and simulate an exact caller-signed parent/Square mint |
 | `confirm_nft_mint` | Match a submitted mint and verify canonical receipt plus resulting NFT ownership/balance |
-| `get_nft_mint_status` | Read/reconcile an isolated third-party mint operation |
+| `get_nft_mint_status` | Read/reconcile one isolated third-party mint operation |
+| `prepare_marketplace_fulfillment` | Validate and simulate one narrow Seaport 1.6 listing purchase or offer acceptance |
+| `prepare_marketplace_order_signature` | Prepare constrained parent-EIP-712 listing/offer data; never generic typed data |
+| `prepare_marketplace_cancellation` | Prepare exact onchain Seaport maker cancellation |
+| `prepare_marketplace_approval` | Prepare explicit exact-token or warned collection approval/revocation |
+| `confirm_marketplace_action` | Match transaction and verify canonical marketplace postconditions |
+| `get_marketplace_action_status` | Read isolated CCFF00-side marketplace operation state |
 | `get_neon_trade_quote` | Fully validated exact-input LI.FI/Fly quote |
 | `simulate_neon_trade` | Simulate exact approvals and swap via `execute(..., 0)` |
 | `prepare_neon_trade` | **Caller-signed:** prepare/simulate the next unsigned step |
@@ -107,6 +113,8 @@ Stage 2 open-wallet tools identify assets by Robinhood Chain ID plus contract ad
 Stage 3 adds a reusable, profile-gated third-party mint framework for public payable, Merkle allowlist, signed authorization, GTD/FCFS, and officially automation-permitted queue flows. Profiles pin chain, collection, mint target, implementation hash, exact method, price, timing, limits, recipient policy, and eligibility rules. Agent-supplied proofs, authorizations, allocations, queue tickets, and addresses remain untrusted until validated. The default production registry is intentionally empty: no real collection is claimed supported until a reviewed profile is added. The original CCFF00 public mint tools remain separate and unchanged.
 
 The primary integration model is **external-agent supplied identifiers and action data**. External agents discover tokens, NFTs, mints, prices, liquidity, and future marketplace opportunities using their own tools/providers, then pass concrete identifiers and typed evidence to this MCP. Explicit ERC-20, ERC-721, ERC-1155, swap, ETH/WETH, and registered-mint paths validate authoritative onchain facts through the agent's own RPC and do not require Blockscout. Blockscout discovery/activity tools remain optional conveniences only. See [`docs/EXTERNAL-AGENT-DATA-BOUNDARY.md`](docs/EXTERNAL-AGENT-DATA-BOUNDARY.md).
+
+Stage 4 adds a narrow protocol-first marketplace layer for the canonical Robinhood Chain Seaport 1.6 deployment. It validates and constructs supported orders locally; it does not call OpenSea or accept arbitrary fulfillment calldata/typed data. The external agent discovers and publishes through its own marketplace access. See [`docs/MARKETPLACE-PROTOCOL-BOUNDARY.md`](docs/MARKETPLACE-PROTOCOL-BOUNDARY.md).
 
 ## Architecture
 

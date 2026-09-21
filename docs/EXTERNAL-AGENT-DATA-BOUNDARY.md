@@ -40,15 +40,15 @@ These paths use the separately configured EVM RPC and do not require Blockscout:
 - Blockscout is used only by explicitly invoked optional discovery/activity tools.
 - LI.FI/Fly remains the separately supported quote/route provider for validated swaps; it is not an asset-discovery or research fallback.
 
-## Stage 4 boundary
+## Marketplace boundary
 
-Future marketplace support must follow the same split:
+Marketplace support follows the same split:
 
 1. The external agent obtains marketplace/OpenSea discovery and order data using its own access.
-2. The caller supplies a concrete proposed order/action.
-3. HoodStreet Agent validates only a separately supported, fully decoded execution profile and wallet authority.
+2. The caller supplies a concrete proposed Seaport order/action.
+3. HoodStreet Agent validates only the narrow supported profile, pinned protocol runtime, complete wallet-sensitive order terms and wallet authority.
 
-HoodStreet does not need a shared OpenSea API key, marketplace-discovery account, or paid marketplace-data service. Stage 3.5 does not implement marketplace actions.
+HoodStreet does not need a shared OpenSea API key, marketplace-discovery account, or paid marketplace-data service. See [`MARKETPLACE-PROTOCOL-BOUNDARY.md`](MARKETPLACE-PROTOCOL-BOUNDARY.md) for supported actions and explicit exclusions.
 
 ## Non-goals
 

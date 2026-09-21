@@ -21,6 +21,7 @@ const existing = ["get_neon_wallet", "get_neon_assets", "get_neon_balances", "ge
 const mint = ["prepare_ccff00_mint", "simulate_ccff00_mint", "execute_ccff00_mint", "recover_ccff00_mint", "get_ccff00_mint_status"];
 const wallet = ["get_wallet_token", "discover_wallet_tokens", "get_wallet_nft", "discover_wallet_nfts", "prepare_wallet_action", "confirm_wallet_action", "get_wallet_action_status"];
 const thirdPartyMint = ["list_nft_mint_profiles", "prepare_nft_mint", "confirm_nft_mint", "get_nft_mint_status"];
+const marketplace = ["prepare_marketplace_fulfillment", "prepare_marketplace_order_signature", "prepare_marketplace_cancellation", "prepare_marketplace_approval", "confirm_marketplace_action", "get_marketplace_action_status"];
 
 async function withClient(context: any, run: (client: Client) => Promise<void>) {
   const server = createMcpServer(context);
@@ -33,7 +34,7 @@ async function withClient(context: any, run: (client: Client) => Promise<void>) 
 describe("CCFF00 mint MCP surface", () => {
   it("preserves all nine Neon tools and adds only the five mint lifecycle tools", async () => {
     await withClient({ adapter: { id: "ccff00" }, trades: {}, mints: {} }, async (client) => {
-      expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...existing, ...mint, ...wallet, ...thirdPartyMint].sort());
+      expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...existing, ...mint, ...wallet, ...thirdPartyMint, ...marketplace].sort());
     });
   });
 

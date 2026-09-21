@@ -15,7 +15,7 @@
 import { isIP } from "node:net";
 import type { RequestHandler } from "express";
 
-const QUOTE_TOOLS = new Set(["get_neon_trade_quote", "get_trade_quote", "prepare_wallet_action", "discover_wallet_tokens", "discover_wallet_nfts", "prepare_nft_mint"]);
+const QUOTE_TOOLS = new Set(["get_neon_trade_quote", "get_trade_quote", "prepare_wallet_action", "discover_wallet_tokens", "discover_wallet_nfts", "prepare_nft_mint", "prepare_marketplace_fulfillment", "prepare_marketplace_order_signature", "prepare_marketplace_cancellation", "prepare_marketplace_approval"]);
 const isLoopback = (address: string) => address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
 
 export function trustedClientIdentity(remoteAddress: string | undefined, forwardedAddress: string | undefined): string {

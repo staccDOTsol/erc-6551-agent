@@ -26,6 +26,8 @@ import { SqliteWalletOperationLedger } from "./state/wallet-operation-ledger.js"
 import { MintProfileRegistry } from "./integrations/mint/registry.js";
 import { ThirdPartyMintCapability } from "./capabilities/nft/mint.js";
 import { SqliteThirdPartyMintLedger } from "./state/third-party-mint-ledger.js";
+import { MarketplaceCapability } from "./capabilities/nft/marketplace.js";
+import { SqliteMarketplaceOperationLedger } from "./state/marketplace-operation-ledger.js";
 
 export async function createApplication(config: AgentConfig = loadConfig()) {
   const { publicClient, walletClient, account } = createClients(config);
@@ -34,6 +36,7 @@ export async function createApplication(config: AgentConfig = loadConfig()) {
   const operations = new SqliteOperationLedger(config.statePath);
   const walletOperations = new SqliteWalletOperationLedger(config.statePath);
   const thirdPartyMintOperations = new SqliteThirdPartyMintLedger(config.statePath);
+  const marketplaceOperations = new SqliteMarketplaceOperationLedger(config.statePath);
   const adapter = config.adapter === "ccff00"
     ? new Ccff00Adapter(publicClient, config, ledger)
     : new StonkBrokersAdapter(publicClient, config, ledger);
@@ -49,5 +52,8 @@ export async function createApplication(config: AgentConfig = loadConfig()) {
   const thirdPartyMints = config.adapter === "ccff00"
     ? new ThirdPartyMintCapability({ publicClient, adapter: adapter as Ccff00Adapter, registry: mintProfiles, store: thirdPartyMintOperations, confirmations: config.confirmations })
     : undefined;
-  return { config, publicClient, ledger, operations, walletOperations, thirdPartyMintOperations, coordinator, adapter, trades, mints, wallets, mintProfiles, thirdPartyMints, account };
+  const marketplace = config.adapter === "ccff00"
+    ? new MarketplaceCapability({ publicClient, adapter: adapter as Ccff00Adapter, store: marketplaceOperations, confirmations: config.confirmations })
+    : undefined;
+  return { config, publicClient, ledger, operations, walletOperations, thirdPartyMintOperations, marketplaceOperations, coordinator, adapter, trades, mints, wallets, mintProfiles, thirdPartyMints, marketplace, account };
 }

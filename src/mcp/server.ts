@@ -22,9 +22,10 @@ import type { Ccff00MintCapability } from "../capabilities/ccff00/mint.js";
 import type { WalletCapability } from "../capabilities/ccff00/wallet.js";
 import type { ThirdPartyMintCapability } from "../capabilities/nft/mint.js";
 import type { MintProfileRegistry } from "../integrations/mint/registry.js";
+import type { MarketplaceCapability } from "../capabilities/nft/marketplace.js";
 import type { Account } from "viem";
 
-export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService; mints?: Ccff00MintCapability; wallets?: WalletCapability; mintProfiles?: MintProfileRegistry; thirdPartyMints?: ThirdPartyMintCapability; account?: Account }
+export interface McpContext { adapter: StonkBrokersAdapter | Ccff00Adapter; trades: StonkTradeService; mints?: Ccff00MintCapability; wallets?: WalletCapability; mintProfiles?: MintProfileRegistry; thirdPartyMints?: ThirdPartyMintCapability; marketplace?: MarketplaceCapability; account?: Account }
 const tokenId = z.string().regex(/^[1-9]\d*$/, "Token ID must be a positive digits-only string.");
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const uuid = z.string().uuid();
@@ -34,6 +35,15 @@ const assetTokenId = z.string().regex(/^\d+$/, "Asset token ID must be a digits-
 const rawAmount = z.string().regex(/^[1-9]\d*$/, "Amount must be a positive digits-only raw-unit string.");
 const quoteSchema = { tokenId, sellToken: address, buyToken: address, sellAmountRaw: z.string().regex(/^[1-9]\d*$/), maxSlippageBps: z.number().int().min(1).max(500) };
 const ccffQuoteSchema = { ...quoteSchema, walletType: walletType.optional() };
+const bytes32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
+const hex = z.string().regex(/^0x[0-9a-fA-F]*$/);
+const digits = z.string().regex(/^\d+$/);
+const marketplaceOfferItem = z.object({ itemType: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]), token: address, identifierOrCriteria: digits, startAmount: rawAmount, endAmount: rawAmount });
+const marketplaceConsiderationItem = marketplaceOfferItem.extend({ recipient: address });
+const marketplaceParameters = z.object({ offerer: address, zone: address, offer: z.array(marketplaceOfferItem).min(1).max(8), consideration: z.array(marketplaceConsiderationItem).min(1).max(16), orderType: z.number().int().min(0).max(4), startTime: digits, endTime: rawAmount, zoneHash: bytes32, salt: digits, conduitKey: bytes32, totalOriginalConsiderationItems: z.number().int().positive().max(16) });
+const marketplaceOrder = z.object({ parameters: marketplaceParameters, signature: hex.min(132).max(132) });
+const marketplaceNft = z.object({ standard: z.enum(["ERC-721", "ERC-1155"]), collection: address, tokenId: assetTokenId, quantity: rawAmount });
+const marketplacePayment = z.object({ token: address, maxOrMinRaw: rawAmount, recipients: z.array(z.object({ recipient: address, amountRaw: rawAmount })).max(16).optional() });
 function guarded<T extends Record<string, unknown>>(handler: (input: T) => Promise<unknown>) {
   return async (input: T) => { try { return toolResult(await handler(input)); } catch (error) { return toolError(error); } };
 }
@@ -87,6 +97,30 @@ export function createMcpServer(context: McpContext): McpServer {
     server.registerTool("get_nft_mint_status", { description: "Read one isolated third-party mint status and reconcile receipt canonicality without preparing another mint.", inputSchema: { operationIdOrHash: z.string().min(1).max(100), operationAccessToken } }, guarded(async (input) => {
       if (!context.thirdPartyMints) throw new Error("Third-party NFT mint capability is unavailable.");
       return context.thirdPartyMints.status(input.operationIdOrHash, input.operationAccessToken);
+    }));
+    server.registerTool("prepare_marketplace_fulfillment", { description: "Validate one narrow Seaport 1.6 listing purchase or offer acceptance and fully simulate the exact parent/Square transaction. No arbitrary calldata or marketplace discovery.", inputSchema: { action: z.enum(["buy", "accept-offer"]), chainId: z.literal(4663), tokenId, walletType, wallet: address, order: marketplaceOrder, nft: marketplaceNft, payment: marketplacePayment } }, guarded(async (input) => {
+      if (!context.marketplace) throw new Error("Marketplace capability is unavailable.");
+      return context.marketplace.prepareFulfillment({ ...input, ccff00TokenId: input.tokenId, order: input.order, nft: input.nft, payment: input.payment, now: Math.floor(Date.now() / 1000) } as any);
+    }));
+    server.registerTool("prepare_marketplace_order_signature", { description: "Prepare narrowly constrained Seaport 1.6 EIP-712 data for a parent EOA listing or offer. Square order signatures remain disabled; publishing is external-agent responsibility.", inputSchema: { action: z.enum(["create-listing", "make-offer"]), tokenId, walletType, order: marketplaceParameters, nft: marketplaceNft, payment: marketplacePayment } }, guarded(async (input) => {
+      if (!context.marketplace) throw new Error("Marketplace capability is unavailable.");
+      return context.marketplace.prepareOrderSignature({ ...input, ccff00TokenId: input.tokenId, order: input.order } as any);
+    }));
+    server.registerTool("prepare_marketplace_cancellation", { description: "Prepare and simulate one exact onchain Seaport cancellation by the selected parent or Square order maker. This is distinct from OpenSea API delisting.", inputSchema: { chainId: z.literal(4663), tokenId, walletType, order: marketplaceParameters.extend({ counter: digits }) } }, guarded(async (input) => {
+      if (!context.marketplace) throw new Error("Marketplace capability is unavailable.");
+      return context.marketplace.prepareCancellation({ ...input, ccff00TokenId: input.tokenId, order: input.order as any });
+    }));
+    server.registerTool("prepare_marketplace_approval", { description: "Prepare and simulate an explicit direct-Seaport exact ERC-20 approval, token-specific ERC-721 approval, or warned ERC-1155 collection approval/revocation. Never grants approval silently.", inputSchema: { tokenId, walletType, standard: z.enum(["ERC-20", "ERC-721", "ERC-1155"]), asset: address, assetTokenId: assetTokenId.optional(), amountRaw: rawAmount.optional(), approved: z.boolean() } }, guarded(async (input) => {
+      if (!context.marketplace) throw new Error("Marketplace capability is unavailable.");
+      return context.marketplace.prepareApproval({ ...input, ccff00TokenId: input.tokenId, asset: input.asset as `0x${string}` });
+    }));
+    server.registerTool("confirm_marketplace_action", { description: "Match one caller-signed marketplace transaction and verify its canonical receipt plus supported NFT/proceeds postconditions.", inputSchema: { operationId: uuid, operationAccessToken, transactionHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) } }, guarded(async (input) => {
+      if (!context.marketplace) throw new Error("Marketplace capability is unavailable.");
+      return context.marketplace.confirm({ ...input, transactionHash: input.transactionHash as `0x${string}` });
+    }));
+    server.registerTool("get_marketplace_action_status", { description: "Read one isolated CCFF00-side marketplace operation state. Does not query or claim OpenSea publication/delisting state.", inputSchema: { operationIdOrHash: z.string().min(1).max(100), operationAccessToken } }, guarded(async (input) => {
+      if (!context.marketplace) throw new Error("Marketplace capability is unavailable.");
+      return context.marketplace.status(input.operationIdOrHash, input.operationAccessToken);
     }));
     server.registerTool("get_neon_trade_quote", { description: "Request a fully validated exact-input LI.FI/Fly quote. CCFF00 routes fail closed while trading is locked.", inputSchema: ccffQuoteSchema }, guarded(async (input) => adapter.getQuote(input)));
     server.registerTool("simulate_neon_trade", { description: "Simulate the exact selected parent or Square-wallet approval and swap envelopes.", inputSchema: { quoteId: uuid, operationAccessToken } }, guarded(async ({ quoteId, operationAccessToken }) => context.trades.simulate(quoteId, operationAccessToken)));

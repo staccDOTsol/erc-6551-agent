@@ -35,7 +35,7 @@ export const STONKBROKERS_DEPLOYMENT = {
     stockToken: "0x6c1fdd40002dcb440c7fff6a84171404d279ccb057803b65826f7546acd65630" as Hex,
   },
   approvedNestedRoutes: [
-    { name: "LI.FI FeeForwarder", target: "0x4e0eb4c17A2Fc64f06314aFa4d3646241784ab3a" as Address, selector: "0x332d746b" as Hex },
+    { name: "LI.FI FeeForwarder", target: "0xF4BFFE4dfC693f37715A47c15BdA8af9ed8f7Cf1" as Address, selector: "0x332d746b" as Hex },
     { name: "Fly DexAggregator", target: "0x20F6ee51340aDEed01A59B0e65cB3703f3dc860c" as Address, selector: "0x46ec278a" as Hex },
   ],
   approvedFeeRecipient: "0xC06ebbefD94032B85424D51906e2A335EFAe264B" as Address,
